@@ -1,0 +1,50 @@
+# Pushing a tag such as v0.1.0 builds every target and publishes a release that install.sh can fetch.
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add ${{ matrix.target }}
+      - if: contains(matrix.target, 'musl')
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq musl-tools
+          echo "CC_$(echo ${{ matrix.target }} | tr - _)=musl-gcc" >> "$GITHUB_ENV"
+      - run: cargo test --locked
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Pack
+        run: |
+          mkdir -p out/scipify
+          cp target/${{ matrix.target }}/release/scipify LICENSE out/scipify/
+          tar -czf scipify-${{ matrix.target }}.tar.gz -C out scipify
+      - uses: actions/upload-artifact@v4
+        with: { name: "scipify-${{ matrix.target }}", path: "scipify-*.tar.gz" }
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: "scipify-*", merge-multiple: true }
+      - run: sha256sum scipify-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes scipify-*.tar.gz SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}

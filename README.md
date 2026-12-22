@@ -12,8 +12,13 @@ TypeScript, Java, Kotlin and Android XML with [tree-sitter](https://tree-sitter.
 </p>
 
 ```sh
-cargo install --git https://github.com/Cottonray/scipify
+curl -fsSL https://raw.githubusercontent.com/Cottonray/scipify/main/install.sh | sh
+```
 
+This installs a prebuilt binary to `~/.local/bin` on macOS and Linux (x86_64 and arm64); set `SCIPIFY_INSTALL_DIR` to
+change that. To build from source instead: `cargo install --git https://github.com/Cottonray/scipify`.
+
+```sh
 scipify --out index.scip path/to/source
 git archive HEAD | scipify --out index.scip -      # reads a tar from stdin
 ```

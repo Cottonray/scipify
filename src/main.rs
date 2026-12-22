@@ -39,6 +39,14 @@ fn options() -> Result<Options> {
             "--skip" => o.skip.push(Regex::new(&value()?)?),
             "--gaps" => o.gaps = Some(value()?),
             "--out" => o.out = value()?,
+            "--version" | "-V" => {
+                println!("scipify {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
             _ if arg.starts_with("--") || !o.from.is_empty() => bail!("unknown argument: {arg}\n{USAGE}"),
             _ => o.from = arg,
         }
