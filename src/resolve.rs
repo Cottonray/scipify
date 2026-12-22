@@ -2,6 +2,7 @@
 
 use crate::model::{File, Kind, Span, Target};
 use crate::names::{Names, family, join};
+use crate::schema::Schema;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 
@@ -16,6 +17,7 @@ pub struct Link {
 struct Index<'a> {
     files: &'a [File],
     code: Names<'a>,
+    schema: Schema<'a>,
     keys: HashMap<&'a str, Vec<Id>>,
     /// JavaScript globals
     scripts: HashMap<&'a str, Vec<Id>>,
@@ -54,6 +56,7 @@ impl<'a> Index<'a> {
         let mut index = Index {
             files,
             code: Names::new(files),
+            schema: Schema::new(files),
             keys: HashMap::new(),
             scripts: HashMap::new(),
             types: HashMap::new(),
@@ -73,7 +76,7 @@ impl<'a> Index<'a> {
             index.stems.entry(file.stem()).or_default().push(f);
             index.names.entry(&file.defs[0].name).or_default().push(f);
             let jvm = matches!(file.language, "Java" | "Kotlin");
-            let code = family(file).is_some();
+            let code = family(file).is_some() || !file.areas.is_empty();
             for (d, def) in file.defs.iter().enumerate().skip(1) {
                 if code && def.kind != Kind::Element {
                     continue;
@@ -157,12 +160,12 @@ impl<'a> Index<'a> {
         let end = format!("/{}", path.trim_start_matches('/'));
         let mut anywhere = found.iter().filter(|f| **f != from && self.files[**f].path.ends_with(&end));
         let one = anywhere.next().filter(|_| anywhere.next().is_none()).copied();
-        one.filter(|_| path.contains('/') || matches!(self.files[from].language, "C" | "C++" | "Ruby"))
+        one.filter(|_| path.contains('/') || matches!(self.files[from].language, "C" | "C++" | "Pro*C" | "SQL" | "PL/SQL" | "Ruby"))
     }
 
     /// The file sharing the longest path suffix. The front of the path is a URL set by the server, so it does not match.
     fn path(&self, from: usize, path: &str) -> Option<usize> {
-        if family(&self.files[from]).is_some() || matches!(self.files[from].language, "YAML" | "JSON") {
+        if family(&self.files[from]).is_some() || matches!(self.files[from].language, "YAML" | "JSON" | "SQL" | "PL/SQL") {
             return self.exact(from, path);
         }
         let name = path.rsplit('/').next().filter(|n| !n.is_empty())?;
@@ -310,6 +313,10 @@ impl<'a> Index<'a> {
                 }
                 Target::Code { local, owner } => {
                     self.code.links(from, owner, local, &r.parts, &self.pages[from], &mut out);
+                    continue;
+                }
+                Target::Sql { area, place } => {
+                    self.schema.links(from, *area, *place, &r.parts, &mut out);
                     continue;
                 }
                 Target::Module => self.code.module(from, name).first().map(|f| (*f, 0)),

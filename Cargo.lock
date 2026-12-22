@@ -262,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "scipify"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "encoding_rs",

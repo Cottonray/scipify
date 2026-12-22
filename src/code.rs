@@ -3,7 +3,10 @@
 
 use crate::model::{Def, File, Kind, Ref, Span, Target, Use, brief};
 use crate::syntax::{children, key, literal, span, text};
-use std::collections::HashMap;
+use crate::sql::{self, Piece};
+use regex::Regex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::LazyLock;
 use tree_sitter::Node;
 
 /// Separates the names of a chain whose type is still to be found.
@@ -22,12 +25,60 @@ struct Code<'a> {
     parent: Option<usize>,
     owner: String,
     inside: bool,
+    /// SQL that is still to be read
+    whole: &'a str,
+    statements: VecDeque<Piece>,
 }
 
-pub fn extract(file: &mut File, source: &[u8], root: Node) {
-    let lang = file.language;
-    let mut c = Code { file, source, lang, scopes: vec![HashMap::new()], parent: None, owner: String::new(), inside: false };
+/// `whole` still has the SQL that is blank in `source`.
+pub fn extract(file: &mut File, source: &[u8], root: Node, whole: &str, statements: Vec<Piece>) {
+    // Pro*C is C, or C++ if it has to be
+    let lang = if file.language != "Pro*C" { file.language } else if whole.contains("::") { "C++" } else { "C" };
+    let mut c = Code { file, source, lang, scopes: vec![HashMap::new()], parent: None, owner: String::new(), inside: false, whole, statements: statements.into() };
     c.each(root);
+    c.embedded((usize::MAX, 0));
+}
+
+/// `#if __STDC__` around the two ways to write the head of a function, as Tuxedo's templates do.
+static TWO_HEADS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^([ \t]*#[ \t]*if[^\n]*__(?:STDC__|cplusplus)[^\n]*)\n[^#{};]*\n([ \t]*#[ \t]*else\b[^#{}]*\n[ \t]*#[ \t]*endif[^\n]*)\n\s*\{").unwrap());
+/// `main(argc, argv)` without a return type.
+static NO_TYPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^([A-Za-z_]\w*)[ \t]*\([^;{}()]*\)\s*(?:[^(){};#=]*;\s*)*\{").unwrap());
+
+/// Rewrites heads of C functions the grammar cannot read. Lines given back got `int ` in front, see `unshift`.
+pub fn old_heads(source: &[u8]) -> Option<(Vec<u8>, Vec<u32>)> {
+    let text = std::str::from_utf8(source).ok()?;
+    let mut out = source.to_vec();
+    for found in TWO_HEADS.captures_iter(text) {
+        for part in [found.get(1), found.get(2)].into_iter().flatten() {
+            out[part.range()].iter_mut().filter(|b| **b != b'\n').for_each(|b| *b = b' ');
+        }
+    }
+    let text = String::from_utf8(out).ok()?;
+    let head = |at: usize, name: &str| {
+        // A type may stand on the line above
+        let above = text[..at].trim_end();
+        let line = above.rsplit('\n').next().unwrap_or("").trim_start();
+        !matches!(name, "if" | "for" | "while" | "switch" | "return" | "else" | "do") && (above.is_empty() || above.ends_with([';', '}']) || above.ends_with("*/") || line.starts_with(['#', '/']))
+    };
+    let (mut whole, mut rows, mut last) = (String::with_capacity(text.len() + 16), vec![], 0);
+    for name in NO_TYPE.captures_iter(&text).filter_map(|c| c.get(1)).filter(|n| head(n.start(), n.as_str())) {
+        whole += &text[last..name.start()];
+        whole += "int ";
+        rows.push(text[..name.start()].matches('\n').count() as u32);
+        last = name.start();
+    }
+    whole += &text[last..];
+    (whole.as_bytes() != source).then(|| (whole.into_bytes(), rows))
+}
+
+/// Moves what was found on these lines back to where it is written.
+pub fn unshift(file: &mut File, rows: &[u32]) {
+    let fix = |at: &mut (u32, u32)| at.1 -= if rows.contains(&at.0) { 4.min(at.1) } else { 0 };
+    let spans = file.defs.iter_mut().skip(1).flat_map(|d| [&mut d.span, &mut d.body]).chain(file.refs.iter_mut().flat_map(|r| r.parts.iter_mut().map(|p| &mut p.1)));
+    spans.for_each(|s| {
+        fix(&mut s.start);
+        fix(&mut s.end);
+    });
 }
 
 /// Wrappers whose first argument is the type that matters.
@@ -578,7 +629,23 @@ impl<'a> Code<'a> {
         }
     }
 
+    /// Reads the SQL written before `until`, with the variables known so far.
+    fn embedded(&mut self, until: (usize, usize)) {
+        while let Some(piece) = self.statements.pop_front_if(|p| p.place() < until) {
+            let outside = sql::embedded(self.file, self.whole, piece);
+            for parts in outside.hosts.into_iter().chain(outside.calls) {
+                let local = self.local(&parts[0].0).cloned();
+                if !(parts.len() == 1 && local.is_some()) {
+                    self.file.refs.push(Ref { target: Target::Code { local, owner: self.owner.clone() }, parts });
+                }
+            }
+        }
+    }
+
     fn walk(&mut self, node: Node) {
+        if !self.statements.is_empty() {
+            self.embedded((node.start_position().row, node.start_position().column));
+        }
         let kind = node.kind();
         let of = |name: &str| node.child_by_field_name(name);
         if matches!(self.lang, "C" | "C++") {

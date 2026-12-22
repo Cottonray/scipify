@@ -7,7 +7,9 @@ mod markup;
 mod model;
 mod names;
 mod resolve;
+mod schema;
 mod script;
+mod sql;
 mod syntax;
 mod write;
 
@@ -17,6 +19,7 @@ use rayon::prelude::*;
 use regex::Regex;
 use std::io::Read;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::Instant;
 
 #[cfg(target_env = "musl")]
@@ -90,6 +93,8 @@ fn language(path: &str) -> Option<&'static str> {
         "php" => "PHP",
         "rb" | "rake" => "Ruby",
         "swift" => "Swift",
+        "pc" | "pcc" => "Pro*C",
+        "sql" | "ddl" | "pks" | "pkb" | "pls" | "plsql" | "plb" | "pck" | "prc" | "fnc" | "trg" | "tps" | "tpb" | "spc" | "bdy" | "vw" => "PL/SQL",
         "sh" | "bash" => "Shell",
         "yaml" | "yml" => "YAML",
         "json" | "jsonc" | "json5" => "JSON",
@@ -130,6 +135,8 @@ fn sources(o: &Options) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(out)
 }
 
+static EXEC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bEXEC\s+(SQL|ORACLE)\b").unwrap());
+
 fn read(path: String, bytes: Vec<u8>) -> Option<File> {
     let language = language(&path)?;
     let mut file = File::new(path, language, decode(bytes));
@@ -143,6 +150,14 @@ fn read(path: String, bytes: Vec<u8>) -> Option<File> {
             markup::xml(&mut file);
             return Some(file);
         }
+        "PL/SQL" => {
+            let text = std::mem::take(&mut file.text);
+            sql::script(&mut file, &text);
+            file.text = text;
+            return Some(file);
+        }
+        // `.pc` is also what pkg-config calls its files
+        "Pro*C" if !EXEC.is_match(&file.text) && file.text.lines().any(|l| l.starts_with("Version:") || l.starts_with("Libs:")) => return None,
         "Go module" | "Cargo" => {
             let mark = if language == "Cargo" { "name" } else { "module" };
             let line = file.text.lines().find_map(|l| l.trim().strip_prefix(mark).filter(|r| r.starts_with([' ', '='])));
@@ -151,8 +166,9 @@ fn read(path: String, bytes: Vec<u8>) -> Option<File> {
         }
         "Go" => tree_sitter_go::LANGUAGE.into(),
         "Rust" => tree_sitter_rust::LANGUAGE.into(),
+        "Pro*C" if !file.text.contains("::") => tree_sitter_c::LANGUAGE.into(),
         "C" => tree_sitter_c::LANGUAGE.into(),
-        "C++" => tree_sitter_cpp::LANGUAGE.into(),
+        "C++" | "Pro*C" => tree_sitter_cpp::LANGUAGE.into(),
         "C#" => tree_sitter_c_sharp::LANGUAGE.into(),
         "Python" => tree_sitter_python::LANGUAGE.into(),
         "PHP" => tree_sitter_php::LANGUAGE_PHP.into(),
@@ -168,15 +184,22 @@ fn read(path: String, bytes: Vec<u8>) -> Option<File> {
         _ => tree_sitter_javascript::LANGUAGE.into(),
     };
     let text = std::mem::take(&mut file.text);
-    if let Some(tree) = syntax::parse(grammar, text.as_bytes()) {
+    let (blank, statements) = if matches!(language, "C" | "C++" | "Pro*C") && EXEC.is_match(&text) { sql::cut(&text) } else { (vec![], vec![]) };
+    let parsed = if statements.is_empty() { text.as_bytes() } else { &blank };
+    let heads = if matches!(language, "C" | "C++" | "Pro*C") { code::old_heads(parsed) } else { None };
+    let (parsed, shifted) = heads.as_ref().map_or((parsed, &[][..]), |h| (&h.0, &h.1));
+    if let Some(tree) = syntax::parse(grammar, parsed) {
         syntax::broken(&mut file, tree.root_node());
-        let (source, root) = (text.as_bytes(), tree.root_node());
+        let (source, root) = (parsed, tree.root_node());
         file.module = language == "JavaScript" && syntax::children(root).iter().any(|n| matches!(n.kind(), "import_statement" | "export_statement"));
         match language {
             "Java" | "Kotlin" => jvm::extract(&mut file, source, root),
             "YAML" | "JSON" => data::extract(&mut file, source, root),
             "JavaScript" if !file.module => script::extract(&mut file, source, root),
-            _ => code::extract(&mut file, source, root),
+            _ => code::extract(&mut file, source, root, &text, statements),
+        }
+        if !shifted.is_empty() {
+            code::unshift(&mut file, shifted);
         }
     }
     file.text = text;

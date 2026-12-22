@@ -1,9 +1,9 @@
 [package]
 name = "scipify"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
-description = "SCIP indexer for 19 languages, from JSP and Java to Go, Rust and YAML, that needs no build"
+description = "SCIP indexer for 21 languages, from JSP and Java to Pro*C, PL/SQL, Go and Rust, that needs no build"
 repository = "https://github.com/Cottonray/scipify"
 
 [dependencies]

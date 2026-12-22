@@ -1,8 +1,8 @@
 # scipify
 
-A [SCIP](https://github.com/scip-code/scip) indexer that needs no build. One binary reads 19 languages with
+A [SCIP](https://github.com/scip-code/scip) indexer that needs no build. One binary reads 21 languages, most with
 [tree-sitter](https://tree-sitter.github.io/), links names across files and writes `index.scip`, including for code other
-indexers cannot read: JSP pages, the jQuery-style JavaScript behind them, and projects whose dependencies are missing.
+indexers cannot read: JSP pages, the jQuery-style JavaScript behind them, Pro*C, and projects whose dependencies are missing.
 
 <p align="center">
   <picture>
@@ -43,6 +43,8 @@ Files over 2 MB are skipped. Files that are not UTF-8 are read as EUC-KR.
 | Go | `.go`, `go.mod` | packages, methods, embedded structs |
 | Rust | `.rs`, `Cargo.toml` | modules, `use`, `impl`, calls inside macros |
 | C, C++ | `.c` `.h` `.cc` `.cpp` `.hpp` … | `#include`, macros, prototypes to definitions, classes |
+| Pro*C | `.pc` `.pcc`, and C files with `EXEC SQL` | all of C and SQL; cursors, host variables such as `:row->id`, `EXEC SQL INCLUDE` |
+| PL/SQL, SQL | `.sql` `.pks` `.pkb` `.pls` `.prc` `.fnc` `.trg` `.tps` `.tpb` … | tables, columns, packages, `%TYPE` and `%ROWTYPE`, cursors, synonyms, `@script` |
 | Python | `.py` `.pyi` | imports, classes, `self` |
 | C#, PHP, Ruby, Swift | `.cs` `.php` `.rb` `.rake` `.swift` | types, members, inheritance, required files |
 | Shell | `.sh` `.bash` | functions, sourced and called scripts |
@@ -57,6 +59,9 @@ Checked against the answers of each language's own compiler or analyzer, on open
 | Rust: clap_builder, tokio | rust-analyzer | 99.0%, 98.0% | 79%, 51% |
 | Python standard library (12 files) | jedi | 97.9% | 78% |
 | C: tree-sitter | clang | 96.4% | 96% |
+
+Pro*C and PL/SQL have no such analyzer to compare with. They were checked by reading random samples of links in utPLSQL,
+Alexandria, Moira and Oracle's own examples.
 
 Most of what is missing needs type inference, such as the result of a generic call. The values of YAML and JSON keys that
 look like passwords or tokens are left out of the index.
@@ -84,6 +89,8 @@ or leaves the reference unlinked.
 | Calls | `placeOrder()` → its declaration, across files |
 | Page elements | `$("#amount")`, `getElementById("amount")` → the `id` in the JSP or its layout |
 | Elements made by scripts | `'<li id="rowOne">'` in a string counts as a definition of `#rowOne` |
+| Tables and columns | `SELECT e.name FROM emp e` in PL/SQL or Pro*C → the columns in `CREATE TABLE` or the view |
+| Stored procedures | `order_pkg.close_all` → the package body |
 | Files | `<script src>`, `<%@ include %>`, `<jsp:include>` |
 | Screen and service codes | `"ORDER_01"` in a string → `ORDER_01_V.jsp` or `ORDER_01_A.jsp` |
 | Page and script pairs | `ORDER_01_V.jsp` ↔ `ORDER_01.js`, for routers that load scripts by name |

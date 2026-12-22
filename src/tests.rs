@@ -344,3 +344,141 @@ fn secrets_stay_out_of_the_index() {
     let docs: Vec<_> = files.iter().flat_map(|f| &f.defs[1..]).map(|d| (d.name.as_str(), d.doc.as_str())).collect();
     assert_eq!(docs, [("db", ""), ("db.user", "shop"), ("db.password", ""), ("apiKey", ""), ("port", "80")]);
 }
+
+const TABLES: &str = "CREATE TABLE shop.orders (\n  order_id NUMBER(10) PRIMARY KEY,\n  buyer_id NUMBER REFERENCES buyers (buyer_id),\n  status VARCHAR2(1) DEFAULT 'N'\n);\nCREATE TABLE buyers (\n  buyer_id NUMBER,\n  name VARCHAR2(30)\n);\nCOMMENT ON COLUMN buyers.name IS 'Buyer''s name';\nALTER TABLE orders ADD (total NUMBER);\nCREATE SEQUENCE order_seq;\nPROMPT don't stop here\n@@pkg/order_pkg.pks\n";
+const SPEC: &str = "CREATE OR REPLACE PACKAGE order_pkg IS\n  c_open CONSTANT VARCHAR2(1) := 'N';\n  TYPE t_row IS RECORD (id orders.order_id%TYPE, who buyers%ROWTYPE);\n  TYPE t_rows IS TABLE OF t_row;\n  FUNCTION total(p_id NUMBER) RETURN NUMBER;\n  PROCEDURE close_all;\nEND order_pkg;\n/\n";
+const BODY: &str = "CREATE OR REPLACE PACKAGE BODY order_pkg IS
+  CURSOR c_all IS SELECT o.order_id, b.name AS who FROM shop.orders o JOIN buyers b ON b.buyer_id = o.buyer_id;
+  FUNCTION total(p_id NUMBER) RETURN NUMBER IS
+    v_sum NUMBER;
+  BEGIN
+    SELECT SUM(total) status INTO v_sum FROM orders WHERE order_id = p_id;
+    RETURN v_sum;
+  END total;
+  PROCEDURE close_all IS
+    v_rows t_rows;
+  BEGIN
+    FOR r IN c_all LOOP
+      IF total(r.order_id) > 0 THEN
+        UPDATE orders SET status = c_open WHERE order_id = r.order_id;
+        log_it(r.who);
+      END IF;
+    END LOOP;
+    v_rows(1).who.name := 'x';
+    INSERT INTO orders (order_id, buyer_id) VALUES (order_seq.NEXTVAL, 1);
+  END;
+END order_pkg;
+/
+CREATE OR REPLACE TRIGGER orders_trg BEFORE UPDATE OF status ON orders FOR EACH ROW
+BEGIN
+  :new.total := order_pkg.total(:old.order_id);
+END;
+/
+";
+
+#[test]
+fn reads_plsql() {
+    let files = load(&[
+        ("db/tables.sql", TABLES),
+        ("db/pkg/order_pkg.pks", SPEC),
+        ("db/pkg/order_pkg.pkb", BODY),
+        ("db/log_it.prc", "CREATE PROCEDURE log_it(p VARCHAR2) AS\nBEGIN\n  ORDER_PKG.CLOSE_ALL;\n  FOR x IN (SELECT order_id, unknown FROM orders, elsewhere) LOOP NULL; END LOOP;\n  EXIT;\nEND;\n/\n"),
+    ]);
+    assert_eq!((files[0].language, files[1].language), ("SQL", "PL/SQL"));
+    let name = files[0].defs.iter().find(|d| d.name == "name").unwrap();
+    assert_eq!(name.doc, "Buyer's name (VARCHAR2(30))");
+    let found = links(&files);
+    for line in [
+        "tables.sql:3 → tables.sql:buyers",
+        "tables.sql:3 → tables.sql:buyer_id",
+        "tables.sql:14 → order_pkg.pks:order_pkg.pks",
+        "order_pkg.pks:3 → tables.sql:order_id",
+        "order_pkg.pks:3 → tables.sql:buyers",
+        "order_pkg.pks:4 → order_pkg.pks:t_row",
+        "order_pkg.pkb:2 → tables.sql:orders",
+        "order_pkg.pkb:2 → tables.sql:name",
+        "order_pkg.pkb:6 → tables.sql:total",
+        "order_pkg.pkb:10 → order_pkg.pks:t_rows",
+        "order_pkg.pkb:12 → order_pkg.pkb:c_all",
+        "order_pkg.pkb:13 → order_pkg.pkb:total",
+        "order_pkg.pkb:13 → tables.sql:order_id",
+        "order_pkg.pkb:14 → tables.sql:status",
+        "order_pkg.pkb:14 → order_pkg.pks:c_open",
+        "order_pkg.pkb:15 → log_it.prc:log_it",
+        "order_pkg.pkb:15 → tables.sql:name",
+        "order_pkg.pkb:18 → tables.sql:name",
+        "order_pkg.pkb:19 → tables.sql:order_seq",
+        "order_pkg.pkb:23 → tables.sql:status",
+        "order_pkg.pkb:25 → tables.sql:total",
+        "order_pkg.pkb:25 → order_pkg.pkb:total",
+        "log_it.prc:3 → order_pkg.pks:order_pkg",
+        "log_it.prc:3 → order_pkg.pkb:close_all",
+        "log_it.prc:4 → tables.sql:order_id",
+    ] {
+        has(&found, line);
+    }
+    // The alias `status` is not the column
+    assert!(!found.iter().any(|l| l == "order_pkg.pkb:6 → tables.sql:status"));
+}
+
+const PROC: &str = "#include <stdio.h>
+EXEC SQL INCLUDE order;
+EXEC SQL BEGIN DECLARE SECTION;
+int g_id;
+EXEC SQL END DECLARE SECTION;
+void failed(const char *m) { }
+int main(void) {
+    order_t *o;
+    EXEC SQL WHENEVER SQLERROR DO failed(\"it's; over\");
+    EXEC SQL DECLARE c1 CURSOR FOR
+        SELECT order_id, status FROM orders WHERE name LIKE '%\\' ESCAPE '\\' AND buyer_id = :g_id;
+    EXEC SQL OPEN c1;
+    if (g_id) EXEC SQL FETCH c1 INTO :o->id, :o->status:g_ind; else failed(\"x\");
+    EXEC SQL EXECUTE
+      BEGIN order_pkg.close_all; :g_id := order_pkg.total(p_id => 1); END;
+    END-EXEC;
+    failed(\"done\");
+}
+";
+
+#[test]
+fn reads_proc() {
+    let files = load(&[
+        ("src/order.pc", PROC),
+        ("src/order.h", "typedef struct { int id; char status[2]; } order_t;\n"),
+        ("db/tables.sql", TABLES),
+        ("db/order_pkg.pkb", BODY),
+    ]);
+    assert!(files[0].broken.is_empty(), "{:?}", files[0].broken);
+    let found = links(&files);
+    for line in [
+        "order.pc:2 → order.h:order.h",
+        "order.pc:9 → order.pc:failed",
+        "order.pc:11 → tables.sql:orders",
+        "order.pc:11 → tables.sql:status",
+        "order.pc:11 → tables.sql:buyer_id",
+        "order.pc:11 → order.pc:g_id",
+        "order.pc:12 → order.pc:c1",
+        "order.pc:13 → order.pc:c1",
+        "order.pc:13 → order.h:id",
+        "order.pc:13 → order.h:status",
+        "order.pc:13 → order.pc:failed",
+        "order.pc:15 → order_pkg.pkb:close_all",
+        "order.pc:15 → order_pkg.pkb:total",
+        "order.pc:15 → order.pc:g_id",
+        "order.pc:17 → order.pc:failed",
+    ] {
+        has(&found, line);
+    }
+    let old = load(&[(
+        "src/old.pc",
+        "#include <a.h>\nmain(argc, argv)\nint argc;\nchar **argv;\n{\n    int left;\n    EXEC SQL COMMIT;\n    left = SERVE(0);\n}\nvoid\n#if defined(__STDC__) || defined(__cplusplus)\nSERVE(int *rqst)\n#else\nSERVE(rqst)\nint *rqst;\n#endif\n{\n    char *ptr;\n    main(1, 0);\n}\n",
+    )]);
+    assert!(old[0].broken.is_empty(), "{:?}", old[0].broken);
+    let names: Vec<_> = old[0].defs.iter().map(|d| (d.name.as_str(), d.span.start)).collect();
+    assert_eq!(names, [("old.pc", (0, 0)), ("main", (1, 0)), ("SERVE", (11, 0))]);
+    has(&links(&old), "old.pc:8 → old.pc:SERVE");
+    has(&links(&old), "old.pc:19 → old.pc:main");
+    // pkg-config uses the same extension
+    assert!(read("zlib.pc".into(), b"prefix=/usr\nName: zlib\nVersion: 1.3\nLibs: -lz\n".to_vec()).is_none());
+}

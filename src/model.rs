@@ -26,6 +26,10 @@ pub enum Kind {
     Module,
     /// A key in YAML or JSON, named with its full path `a.b.c`
     Key,
+    /// A table or view
+    Table,
+    /// A cursor or prepared statement
+    Cursor,
     /// An Android resource, named like `string/title`
     Resource,
 }
@@ -74,6 +78,44 @@ pub enum Target {
     Module,
     /// A dotted key in YAML or JSON
     Key,
+    /// A name in SQL, in upper case. `area` is the block or query it stands in
+    Sql { area: usize, place: Place },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// A table in a statement
+    Table,
+    /// A type, or what stands before `%TYPE` and `%ROWTYPE`
+    Type,
+    Call,
+    Name,
+}
+
+/// A name declared in a block.
+#[derive(Clone, Debug, Default)]
+pub struct Local {
+    pub def: Option<usize>,
+    /// Its type as written: `PKG.T_ROW`, `EMP%ROWTYPE`. Empty when it has no members
+    pub ty: String,
+    /// The query a loop reads its rows from
+    pub query: Option<usize>,
+}
+
+/// A PL/SQL block, or a query and its tables.
+#[derive(Debug, Default)]
+pub struct Area {
+    pub parent: Option<usize>,
+    pub query: bool,
+    pub names: HashMap<String, Local>,
+    /// The package or object type whose members are visible
+    pub package: String,
+    /// Alias and name. The name is empty for a subquery
+    pub tables: Vec<(String, Vec<String>)>,
+    /// Names given to select items, with the column behind each. Empty when it is an expression
+    pub aliases: HashMap<String, Vec<String>>,
+    /// Whether the query has columns that are not in its tables
+    pub opaque: bool,
 }
 
 /// `alias` stands for `name` in `module`, or for the module itself. `*` brings in everything
@@ -114,6 +156,14 @@ pub struct File {
     pub declared: HashSet<usize>,
     /// Definitions no other file can see
     pub hidden: HashSet<usize>,
+    /// Blocks and queries in SQL. The first is the file itself
+    pub areas: Vec<Area>,
+    /// The area each SQL definition stands in
+    pub within: HashMap<usize, usize>,
+    /// The query of each cursor
+    pub queries: HashMap<usize, usize>,
+    /// Names seen in front of tables
+    pub schemas: HashSet<String>,
     /// Spots skipped because they do not parse
     pub broken: Vec<(u32, u32)>,
 }

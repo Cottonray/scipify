@@ -31,7 +31,7 @@ pub struct Names<'a> {
 /// Languages that see each other's names.
 pub fn family(file: &File) -> Option<Family> {
     Some(match file.language {
-        "C" | "C++" => "C",
+        "C" | "C++" | "Pro*C" => "C",
         "TypeScript" => "JavaScript",
         "JavaScript" if file.module => "JavaScript",
         "C#" | "Go" | "PHP" | "Python" | "Ruby" | "Rust" | "Shell" | "Swift" => file.language,
@@ -131,7 +131,7 @@ impl<'a> Names<'a> {
             }
             let Some(family) = family(file) else { continue };
             n.modules.entry((family, module_path(family, &file.path))).or_default().push(f);
-            for (d, def) in file.defs.iter().enumerate().skip(1).filter(|(_, d)| !matches!(d.kind, Kind::Element | Kind::Key)) {
+            for (d, def) in file.defs.iter().enumerate().skip(1).filter(|(_, d)| !matches!(d.kind, Kind::Element | Kind::Key | Kind::Table | Kind::Cursor)) {
                 match file.owners.get(&d) {
                     Some(owner) => {
                         n.members.entry((family, owner, &def.name)).or_default().push((f, d));

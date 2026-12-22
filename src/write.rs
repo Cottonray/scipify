@@ -38,6 +38,9 @@ fn shape(kind: Kind) -> Shape {
         Kind::Variable => Shape::Variable,
         Kind::Element => Shape::Property,
         Kind::Module => Shape::Module,
+        // SCIP has no kind for these
+        Kind::Table => Shape::Struct,
+        Kind::Cursor => Shape::Variable,
         Kind::Resource | Kind::Key => Shape::Key,
     }
 }
@@ -57,7 +60,7 @@ fn labels(file: &File, package: &str) -> Vec<String> {
         out.push(match def.kind {
             Kind::Method | Kind::Function if *again > 1 => format!("{base}(+{}).", *again - 1),
             Kind::Method | Kind::Function => format!("{base}()."),
-            k if k.is_type() && *again == 1 => format!("{base}#"),
+            k if (k.is_type() || k == Kind::Table) && *again == 1 => format!("{base}#"),
             _ if *again == 1 => format!("{base}."),
             _ => format!("{owner}{}.", quoted(&format!("{name}@{}", def.span.start.0 + 1))),
         });
