@@ -74,7 +74,7 @@ pub fn describe(file: &mut File) {
     }
 }
 
-pub fn page(file: &mut File) {
+pub fn page(file: &mut File) -> Vec<u8> {
     let text = std::mem::take(&mut file.text);
     let lines = Lines::new(text.as_bytes());
     let mut html = text.clone().into_bytes();
@@ -185,6 +185,7 @@ pub fn page(file: &mut File) {
         jvm::extract(file, &java, tree.root_node());
     }
     file.text = text;
+    js
 }
 
 /// Visible text of an element: its placeholder or title, else the first text inside the tag.

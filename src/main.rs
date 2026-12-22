@@ -2,6 +2,7 @@
 
 mod code;
 mod data;
+mod flow;
 mod jvm;
 mod markup;
 mod model;
@@ -26,7 +27,8 @@ use std::time::Instant;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const USAGE: &str = "scipify [--name NAME] [--skip REGEX]... [--out index.scip] [--gaps gaps.tsv] <DIR | - (tar on stdin)>";
+const USAGE: &str = "scipify [--name NAME] [--skip REGEX]... [--out index.scip] [--gaps gaps.tsv] <DIR | - (tar on stdin)>
+       scipify flow --watch REGEX [--skip REGEX]... [--out flow.jsonl] <DIR | ->";
 /// Anything larger is bundled or generated.
 const LARGEST: u64 = 2 << 20;
 
@@ -36,18 +38,25 @@ struct Options {
     out: String,
     /// Where to list unresolved references and unparsable spots
     gaps: Option<String>,
+    /// `flow` lists the order in which these names are reached instead of writing an index
+    watch: Option<flow::Watch>,
     from: String,
 }
 
 fn options() -> Result<Options> {
-    let mut o = Options { name: "source".into(), skip: vec![], out: "index.scip".into(), gaps: None, from: String::new() };
-    let mut args = std::env::args().skip(1);
+    let mut o = Options { name: "source".into(), skip: vec![], out: "index.scip".into(), gaps: None, watch: None, from: String::new() };
+    let mut args = std::env::args().skip(1).peekable();
+    let flow = args.next_if(|a| a == "flow").is_some();
+    if flow {
+        o.out = "flow.jsonl".into();
+    }
     while let Some(arg) = args.next() {
         let mut value = || args.next().with_context(|| format!("{arg} needs a value\n{USAGE}"));
         match arg.as_str() {
             "--name" => o.name = value()?,
             "--skip" => o.skip.push(Regex::new(&value()?)?),
-            "--gaps" => o.gaps = Some(value()?),
+            "--watch" if flow => o.watch = Some(flow::Watch::new(&value()?)?),
+            "--gaps" if !flow => o.gaps = Some(value()?),
             "--out" => o.out = value()?,
             "--version" | "-V" => {
                 println!("scipify {}", env!("CARGO_PKG_VERSION"));
@@ -61,7 +70,7 @@ fn options() -> Result<Options> {
             _ => o.from = arg,
         }
     }
-    if o.from.is_empty() {
+    if o.from.is_empty() || flow && o.watch.is_none() {
         bail!(USAGE);
     }
     Ok(o)
@@ -206,6 +215,22 @@ fn read(path: String, bytes: Vec<u8>) -> Option<File> {
     Some(file)
 }
 
+/// Scripts of one file. JSP and HTML give the ones written in the page.
+fn flows(path: &str, bytes: Vec<u8>, watch: &flow::Watch) -> Vec<flow::Flow> {
+    let Some(language) = language(path).filter(|l| matches!(*l, "JavaScript" | "TypeScript" | "JSP" | "HTML")) else { return vec![] };
+    let text = decode(bytes);
+    if !watch.finds(&text) {
+        return vec![];
+    }
+    let source = if matches!(language, "JSP" | "HTML") { markup::page(&mut File::new(path.into(), language, text)) } else { text.into_bytes() };
+    let grammar = match language {
+        "TypeScript" if path.ends_with('x') => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        "TypeScript" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        _ => tree_sitter_javascript::LANGUAGE.into(),
+    };
+    syntax::parse(grammar, &source).map_or(vec![], |tree| flow::read(&source, tree.root_node(), watch))
+}
+
 fn main() -> Result<()> {
     #[cfg(target_env = "musl")]
     // SAFETY: called before the first parser is made, with functions from one allocator
@@ -217,6 +242,14 @@ fn main() -> Result<()> {
     let began = Instant::now();
     // Scripts squeezed onto one line make deep syntax trees
     rayon::ThreadPoolBuilder::new().stack_size(64 << 20).build_global()?;
+    if let Some(watch) = &o.watch {
+        let mut found: Vec<_> = sources(&o)?.into_par_iter().map(|(path, bytes)| (flows(&path, bytes, watch), path)).filter(|(f, _)| !f.is_empty()).collect();
+        found.sort_by(|a, b| a.1.cmp(&b.1));
+        let lines: Vec<_> = found.iter().flat_map(|(flows, path)| flows.iter().map(|f| flow::line(path, f) + "\n")).collect();
+        std::fs::write(&o.out, lines.concat())?;
+        println!(r#"{{"files":{},"flows":{},"ms":{}}}"#, found.len(), lines.len(), began.elapsed().as_millis());
+        return Ok(());
+    }
     let files: Vec<File> = sources(&o)?.into_par_iter().filter_map(|(path, bytes)| read(path, bytes)).collect();
     let links = resolve::resolve(&files);
     if let Some(path) = &o.gaps {

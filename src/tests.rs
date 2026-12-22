@@ -482,3 +482,77 @@ fn reads_proc() {
     // pkg-config uses the same extension
     assert!(read("zlib.pc".into(), b"prefix=/usr\nName: zlib\nVersion: 1.3\nLibs: -lz\n".to_vec()).is_none());
 }
+
+const CHECKOUT: &str = r##"var PAY_01 = {
+    onload: function () {
+        $('#go').click(function () {
+            if (!PAY_01.ready) return;
+            PAY_01.verify(function (r) { PAY_01.save(r); });
+        });
+        $('#later').on('click', function () { ajaxSubmit('PAY_01_A02', {}); });
+    },
+    verify: function (done) {
+        const face = { kind: Step.FACE };
+        runSteps({ list: [
+            { kind: Step.CARD, skip: () => PAY_01.trusted },
+            // { kind: Step.OLD },
+        ] }).then(function (r) {
+            if (r[Step.FACE] == 'x') { done(r); } else { native.lookAt(function () { done(r); }); }
+        }).catch(function () { Step.log(); });
+    },
+    save: function (r) {
+        var id = 'PAY_01_A02';
+        switch (r.type) {
+            case '01': ajaxSubmit(id, r); break;
+            case '11': ajaxSubmit('PAY_01_A02', r, PAY_01.saved); break;
+        }
+    },
+    saved: function () { this.save({}); }
+};
+"##;
+
+fn flows(path: &str, source: &str, watch: &str) -> Vec<String> {
+    let watch = crate::flow::Watch::new(watch).unwrap();
+    let mut out = vec![];
+    for f in crate::flows(path, source.as_bytes().to_vec(), &watch) {
+        assert!(!f.cut);
+        for e in &f.events {
+            let when: Vec<_> = e.when.iter().map(|w| format!("{}{}", if w.is { "" } else { "not " }, w.test)).collect();
+            out.push(format!("{} > {}:{} [{}]", f.entry, e.name, e.line, when.join("; ")));
+        }
+    }
+    out
+}
+
+#[test]
+fn follows_order_through_callbacks() {
+    let found = flows("js/PAY_01.js", CHECKOUT, r"Step\.\w+|native\.lookAt|PAY_01_A02");
+    let start = "$('#go').click > ";
+    assert_eq!(
+        found,
+        [
+            format!("{start}Step.FACE:10 [not !PAY_01.ready]"),
+            format!("{start}Step.CARD:12 [not !PAY_01.ready]"),
+            format!("{start}PAY_01_A02:21 [not !PAY_01.ready; r[Step.FACE] == 'x'; r.type === '01']"),
+            format!("{start}PAY_01_A02:22 [not !PAY_01.ready; r[Step.FACE] == 'x'; r.type === '11']"),
+            format!("{start}native.lookAt:15 [not !PAY_01.ready; not r[Step.FACE] == 'x']"),
+            format!("{start}PAY_01_A02:21 [not !PAY_01.ready; not r[Step.FACE] == 'x'; r.type === '01']"),
+            format!("{start}PAY_01_A02:22 [not !PAY_01.ready; not r[Step.FACE] == 'x'; r.type === '11']"),
+            format!("{start}Step.log:16 [not !PAY_01.ready; catch]"),
+            "$('#later').on > PAY_01_A02:7 []".into(),
+        ]
+    );
+}
+
+#[test]
+fn follows_scripts_in_pages() {
+    let page = "<div>PAY_01_A02</div>\n<script>\nfunction save() { ajaxSubmit('PAY_01_A02'); }\n</script>\n<%-- PAY_01_A02 --%>";
+    assert_eq!(flows("web/pay.jsp", page, "PAY_01_A02"), ["save > PAY_01_A02:3 []"]);
+    assert_eq!(flows("web/pay.ts", "const go = async (id: string): Promise<void> => { await send('PAY_01_A02'); };", "PAY_01_A02"), ["go > PAY_01_A02:1 []"]);
+    let asked = crate::flows("a.js", b"look({ deep: true }).then(f);".to_vec(), &crate::flow::Watch::new("look").unwrap());
+    assert_eq!(asked[0].events[0].with, [("deep".to_string(), "true".to_string())]);
+    let watch = crate::flow::Watch::new("Step\\.CARD").unwrap();
+    let found = crate::flows("a.js", b"run({ kind: Step.CARD, skip: () => \"a\\\\b\" });".to_vec(), &watch);
+    let line = crate::flow::line("a.js", &found[0]);
+    assert_eq!(line, r#"{"file":"a.js","entry":"","line":1,"cut":false,"events":[{"name":"Step.CARD","line":1,"in":"","when":[],"with":{"skip":"() => \"a\\\\b\""}}]}"#);
+}

@@ -34,6 +34,26 @@ It prints one line when done: `{"files":…,"symbols":…,"links":…,"ms":…}`
 
 Files over 2 MB are skipped. Files that are not UTF-8 are read as EUC-KR.
 
+## Order of calls
+
+SCIP says what refers to what, not in which order or under which condition. `scipify flow` answers that for JavaScript and
+TypeScript, including scripts inside JSP and HTML: give it the names you care about and it lists them in the order each
+entry point reaches them, following functions and callbacks within the file.
+
+```sh
+scipify flow --watch 'Step\.\w+|saveOrder' --out flow.jsonl path/to/source
+```
+
+```json
+{"file":"js/order.js","entry":"$('#go').click","line":4,"cut":false,"events":[
+  {"name":"Step.CARD","line":12,"in":"ORDER.verify","when":[],"with":{"skip":"() => ORDER.trusted"}},
+  {"name":"saveOrder","line":21,"in":"ORDER.save","when":[{"at":"20:9","if":"r.type === '01'","is":true}],"with":{}}]}
+```
+
+A name is a call, a string given to a call, or a constant given in an object, and `--watch` must match all of it. Two events
+whose `when` share a place but not a side never run together. `cut` marks an entry too large to follow to the end. Calls into
+other files and names made at run time are not followed.
+
 ## Languages
 
 | | Files | Links |
