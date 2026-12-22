@@ -19,6 +19,10 @@ use std::io::Read;
 use std::path::Path;
 use std::time::Instant;
 
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const USAGE: &str = "scipify [--name NAME] [--skip REGEX]... [--out index.scip] [--gaps gaps.tsv] <DIR | - (tar on stdin)>";
 /// Anything larger is bundled or generated.
 const LARGEST: u64 = 2 << 20;
@@ -180,6 +184,12 @@ fn read(path: String, bytes: Vec<u8>) -> Option<File> {
 }
 
 fn main() -> Result<()> {
+    #[cfg(target_env = "musl")]
+    // SAFETY: called before the first parser is made, with functions from one allocator
+    unsafe {
+        use libmimalloc_sys::{mi_calloc, mi_free, mi_malloc, mi_realloc};
+        tree_sitter::set_allocator(Some(tree_sitter::Allocator { malloc: mi_malloc, calloc: mi_calloc, realloc: mi_realloc, free: mi_free }));
+    }
     let o = options()?;
     let began = Instant::now();
     // Scripts squeezed onto one line make deep syntax trees

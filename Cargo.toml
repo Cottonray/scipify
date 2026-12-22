@@ -1,6 +1,6 @@
 [package]
 name = "scipify"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "MIT"
 description = "SCIP indexer for 19 languages, from JSP and Java to Go, Rust and YAML, that needs no build"
@@ -32,6 +32,11 @@ tree-sitter-swift = "0.7"
 tree-sitter-typescript = "0.23"
 tree-sitter-yaml = "0.7"
 walkdir = "2"
+
+# The allocator in musl is several times slower when threads share it
+[target.'cfg(target_env = "musl")'.dependencies]
+libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }
+mimalloc = { version = "0.1", default-features = false }
 
 [workspace]
 
