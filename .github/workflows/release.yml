@@ -18,7 +18,7 @@ jobs:
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The tag matches Cargo.toml
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: rustup update stable --no-self-update && rustup default stable && rustup target add ${{ matrix.target }}
@@ -33,7 +33,7 @@ jobs:
           mkdir -p out/scipify
           cp target/${{ matrix.target }}/release/scipify LICENSE out/scipify/
           tar -czf scipify-${{ matrix.target }}.tar.gz -C out scipify
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: "scipify-${{ matrix.target }}", path: "scipify-*.tar.gz" }
 
   release:
@@ -42,7 +42,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { pattern: "scipify-*", merge-multiple: true }
       - run: sha256sum scipify-*.tar.gz > SHA256SUMS && cat SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes scipify-*.tar.gz SHA256SUMS

@@ -1,5 +1,7 @@
 //! Definitions and references found in one file. `resolve` decides what they point to once every file is read.
 
+use std::collections::{HashMap, HashSet};
+
 /// Zero-based line and UTF-8 byte column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Span {
@@ -21,6 +23,9 @@ pub enum Kind {
     Variable,
     /// A page element, named `#id`
     Element,
+    Module,
+    /// A key in YAML or JSON, named with its full path `a.b.c`
+    Key,
     /// An Android resource, named like `string/title`
     Resource,
 }
@@ -63,6 +68,20 @@ pub enum Target {
     Path,
     /// `R.string.x` · `@string/x`
     Resource,
+    /// `a.b().c` in the languages of `code`. `local` is as for `Jvm`, `owner` the type whose member is being read
+    Code { local: Option<String>, owner: String },
+    /// The module named in an import
+    Module,
+    /// A dotted key in YAML or JSON
+    Key,
+}
+
+/// `alias` stands for `name` in `module`, or for the module itself. `*` brings in everything
+#[derive(Clone, Debug)]
+pub struct Use {
+    pub alias: String,
+    pub module: String,
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -84,6 +103,17 @@ pub struct File {
     pub imports: Vec<String>,
     /// Supertypes of each type definition
     pub parents: Vec<(usize, String)>,
+    pub uses: Vec<Use>,
+    /// Whether a script imports or exports, so that its names are its own
+    pub module: bool,
+    /// The type each member belongs to, which may be defined in another file
+    pub owners: HashMap<usize, String>,
+    /// Types and what they extend, by name
+    pub supers: Vec<(String, String)>,
+    /// Prototypes, which give way to the real definition
+    pub declared: HashSet<usize>,
+    /// Definitions no other file can see
+    pub hidden: HashSet<usize>,
     /// Spots skipped because they do not parse
     pub broken: Vec<(u32, u32)>,
 }

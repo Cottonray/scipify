@@ -181,3 +181,166 @@ fn pairs_pages_opened_by_a_router() {
     assert_eq!(two.span.start, (8, 10));
     assert!(!found.iter().any(|l| l.contains("PAY_02")));
 }
+
+#[test]
+fn go_follows_packages_and_receivers() {
+    let found = links(&load(&[
+        ("go.mod", "module example.com/shop\n\ngo 1.24\n"),
+        ("main.go", "package main\n\nimport \"example.com/shop/store\"\n\nfunc main() {\n\ts := store.Open()\n\ts.Save()\n\ts.Log.Print()\n\thelp()\n}\n"),
+        ("help.go", "package main\n\nfunc help() {}\n"),
+        ("store/store.go", "package store\n\ntype Store struct{ Log *Logger }\n\ntype Logger struct{}\n\nfunc (l *Logger) Print() {}\n\nfunc Open() *Store { return nil }\n\nfunc (s *Store) Save() { s.Log.Print() }\n"),
+        ("other/other.go", "package other\n\ntype T struct{}\n\nfunc (t T) Save() {}\n\nfunc help() {}\n"),
+    ]));
+    has(&found, "main.go:6 → store.go:Open");
+    has(&found, "main.go:7 → store.go:Save");
+    has(&found, "main.go:8 → store.go:Print");
+    has(&found, "main.go:9 → help.go:help");
+    has(&found, "store.go:11 → store.go:Print");
+    assert!(!found.iter().any(|l| l.starts_with("main.go") && l.contains("→ other.go")), "{found:#?}");
+}
+
+#[test]
+fn rust_follows_modules_and_impls() {
+    let found = links(&load(&[
+        ("Cargo.toml", "[package]\nname = \"shop\"\n"),
+        ("src/main.rs", "mod store;\nuse crate::store::{Store, open as start};\nfn main() {\n    let s = start();\n    s.save();\n    store::check(&s);\n    println!(\"{}\", store::check(&s));\n    let v: Vec<u8> = vec![];\n    v.len();\n}\n"),
+        ("src/store.rs", "pub struct Store { log: Log }\nstruct Log;\nimpl Log { fn print(&self) {} }\nimpl Store {\n    pub fn save(&self) { self.log.print(); }\n    pub fn len(&self) -> usize { 0 }\n}\npub fn open() -> Store { todo!() }\npub fn check(s: &Store) {}\n"),
+    ]));
+    has(&found, "main.rs:2 → store.rs:Store");
+    has(&found, "main.rs:4 → store.rs:open");
+    has(&found, "main.rs:5 → store.rs:save");
+    has(&found, "main.rs:6 → store.rs:check");
+    has(&found, "main.rs:7 → store.rs:check");
+    has(&found, "store.rs:5 → store.rs:print");
+    assert!(!found.iter().any(|l| l.starts_with("main.rs:9")), "{found:#?}");
+}
+
+#[test]
+fn c_prefers_definitions_to_prototypes() {
+    let found = links(&load(&[
+        ("src/main.c", "#include \"list.h\"\nstatic int help(void) { return MAX; }\nint main(void) {\n    struct list *l = list_new();\n    l->size = help();\n    return 0;\n}\n"),
+        ("src/list.h", "#define MAX 10\nstruct list { int size; };\nstruct list *list_new(void);\n"),
+        ("src/list.c", "#include \"list.h\"\nstatic int help(void) { return 1; }\nstruct list *list_new(void) { help(); return 0; }\n"),
+    ]));
+    has(&found, "main.c:1 → list.h:list.h");
+    has(&found, "main.c:2 → list.h:MAX");
+    has(&found, "main.c:4 → list.c:list_new");
+    has(&found, "main.c:5 → list.h:size");
+    has(&found, "main.c:5 → main.c:help");
+    has(&found, "list.c:3 → list.c:help");
+}
+
+#[test]
+fn cpp_follows_classes() {
+    let found = links(&load(&[
+        ("shape.hpp", "namespace geo {\nclass Shape {\npublic:\n  double area() const;\n  int id;\n};\nclass Square : public Shape {};\n}\n"),
+        ("shape.cpp", "#include \"shape.hpp\"\nnamespace geo {\ndouble Shape::area() const { return id; }\n}\n"),
+        ("main.cpp", "#include \"shape.hpp\"\nint main() {\n  geo::Square s;\n  s.area();\n  auto p = new geo::Shape();\n  p->area();\n}\n"),
+    ]));
+    has(&found, "main.cpp:3 → shape.hpp:Square");
+    has(&found, "main.cpp:4 → shape.cpp:area");
+    has(&found, "main.cpp:6 → shape.cpp:area");
+    has(&found, "shape.cpp:3 → shape.hpp:id");
+}
+
+#[test]
+fn python_follows_imports_and_self() {
+    let found = links(&load(&[
+        ("app/main.py", "from .store import Store, open_store as start\nfrom app import util\nimport app.util as u\n\ns = start()\ns.save()\nutil.check(s)\nu.check(s)\n'a'.save()\n"),
+        ("app/__init__.py", ""),
+        ("app/util.py", "def check(s):\n    pass\n"),
+        ("app/store.py", "class Base:\n    def close(self):\n        pass\n\nclass Store(Base):\n    def __init__(self):\n        self.log = Log()\n\n    def save(self):\n        self.log.write()\n        self.close()\n\nclass Log:\n    def write(self):\n        pass\n\ndef open_store() -> Store:\n    return Store()\n"),
+    ]));
+    has(&found, "main.py:1 → store.py:Store");
+    has(&found, "main.py:5 → store.py:open_store");
+    has(&found, "main.py:6 → store.py:save");
+    has(&found, "main.py:7 → util.py:check");
+    has(&found, "main.py:8 → util.py:check");
+    has(&found, "store.py:10 → store.py:write");
+    has(&found, "store.py:11 → store.py:close");
+}
+
+#[test]
+fn typescript_follows_imports_and_types() {
+    let found = links(&load(&[
+        ("src/api/index.ts", "export * from './client';\n"),
+        ("src/api/client.ts", "export interface User { name: string }\nexport class Client {\n  constructor(private log: Log) {}\n  user(): User { this.log.write(); return null as any; }\n}\nclass Log { write() {} }\nexport const make = (): Client => new Client(new Log());\n"),
+        ("src/page.tsx", "import { make, Client as C } from '@/api';\nimport { helper } from './help.js';\nconst c = make();\nexport function Page() {\n  const u = c.user();\n  helper(u.name);\n  return <Row title={u.name} />;\n}\nfunction Row(p: { title: string }) { return null; }\n"),
+        ("src/help.ts", "export function helper(s: string) {}\n"),
+        ("src/other.ts", "export function helper(s: string) {}\n"),
+    ]));
+    has(&found, "page.tsx:3 → client.ts:make");
+    has(&found, "page.tsx:5 → client.ts:user");
+    has(&found, "page.tsx:6 → help.ts:helper");
+    has(&found, "page.tsx:6 → client.ts:name");
+    has(&found, "page.tsx:7 → page.tsx:Row");
+    has(&found, "client.ts:4 → client.ts:write");
+    assert!(!found.iter().any(|l| l.contains("→ other.ts")), "{found:#?}");
+}
+
+#[test]
+fn csharp_php_ruby_and_swift_follow_types() {
+    let found = links(&load(&[
+        ("Store.cs", "namespace Shop;\npublic class Store : Base {\n  private readonly Log log = new Log();\n  public void Save() { log.Write(); Close(); }\n}\npublic class Base { protected void Close() {} }\npublic class Log { public void Write() {} }\n"),
+        ("Program.cs", "using Shop;\nclass Program {\n  static void Main() {\n    var s = new Store();\n    s.Save();\n  }\n}\n"),
+        ("store.php", "<?php\nnamespace Shop;\nclass Store {\n  private Log $log;\n  public static function open(): Store { return new Store(); }\n  public function save() { $this->log->write(); }\n}\nclass Log { public function write() {} }\n"),
+        ("index.php", "<?php\nuse Shop\\Store;\n$s = Store::open();\n$s->save();\n"),
+        ("store.rb", "class Store\n  def save\n    check\n  end\n  def check; end\nend\n"),
+        ("main.rb", "require_relative 'store'\ns = Store.new\ns.save\n"),
+        ("Store.swift", "class Store {\n  let log = Log()\n  func save() { log.write() }\n}\nstruct Log { func write() {} }\n"),
+        ("main.swift", "let s = Store()\ns.save()\n"),
+    ]));
+    for line in ["Program.cs:4 → Store.cs:Store", "Program.cs:5 → Store.cs:Save", "Store.cs:4 → Store.cs:Write", "Store.cs:4 → Store.cs:Close"] {
+        has(&found, line);
+    }
+    for line in ["index.php:3 → store.php:open", "index.php:4 → store.php:save", "store.php:6 → store.php:write"] {
+        has(&found, line);
+    }
+    for line in ["main.rb:1 → store.rb:store.rb", "main.rb:2 → store.rb:Store", "main.rb:3 → store.rb:save", "store.rb:3 → store.rb:check"] {
+        has(&found, line);
+    }
+    for line in ["main.swift:1 → Store.swift:Store", "main.swift:2 → Store.swift:save", "Store.swift:3 → Store.swift:write"] {
+        has(&found, line);
+    }
+}
+
+#[test]
+fn settings_link_to_code_and_files() {
+    let found = links(&load(&[
+        ("config/app.yaml", "server:\n  port: &port 8080\n  admin: *port\ninclude: ./extra.json\nscript: scripts/run.sh\n"),
+        ("config/extra.json", "{\"limits\": {\"daily\": 5}, \"copy\": {\"$ref\": \"#/limits/daily\"}}"),
+        ("scripts/run.sh", "#!/bin/sh\n. ./lib.sh\ngreet hi\n"),
+        ("scripts/lib.sh", "greet() { echo \"$1\"; }\n"),
+        ("src/App.java", "package a;\npublic class App { String p = get(\"server.port\"); }"),
+        ("app.go", "package main\n\nvar p = get(\"server.port\")\n"),
+    ]));
+    has(&found, "app.yaml:3 → app.yaml:&port");
+    has(&found, "app.yaml:4 → extra.json:extra.json");
+    has(&found, "app.yaml:5 → run.sh:run.sh");
+    has(&found, "extra.json:1 → extra.json:limits.daily");
+    has(&found, "run.sh:2 → lib.sh:lib.sh");
+    has(&found, "run.sh:3 → lib.sh:greet");
+    has(&found, "App.java:2 → app.yaml:server.port");
+    has(&found, "app.go:3 → app.yaml:server.port");
+}
+
+#[test]
+fn languages_do_not_mix() {
+    let found = links(&load(&[("a.py", "def run():\n    pass\n"), ("b.go", "package b\n\nfunc main() { run() }\n"), ("c.rb", "run\n"), ("d.js", "run();\n"), ("e.c", "int main(void) { run(); }\n")]));
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn rust_tells_fields_from_methods() {
+    let found = links(&load(&[("src/lib.rs", "pub struct Arg { short: u8 }\nimpl Arg {\n    pub fn short(self) -> Self { self }\n}\nimpl From<u8> for Arg {\n    fn from(a: u8) -> Self { todo!() }\n}\nimpl From<u16> for Arg {\n    fn from(a: u16) -> Self { todo!() }\n}\nfn run(a: Arg) {\n    a.short;\n    a.short().short();\n    Arg::from(1);\n}\n")]));
+    assert_eq!(found.iter().filter(|l| *l == "lib.rs:12 → lib.rs:short").count(), 1, "{found:#?}");
+    assert_eq!(found.iter().filter(|l| *l == "lib.rs:13 → lib.rs:short").count(), 2, "{found:#?}");
+    assert!(!found.iter().any(|l| l.ends_with(":from")), "{found:#?}");
+}
+
+#[test]
+fn secrets_stay_out_of_the_index() {
+    let files = load(&[("app.yml", "db:\n  user: shop\n  password: hunter2\n"), ("app.json", "{\"apiKey\": \"abc123\", \"port\": 80}")]);
+    let docs: Vec<_> = files.iter().flat_map(|f| &f.defs[1..]).map(|d| (d.name.as_str(), d.doc.as_str())).collect();
+    assert_eq!(docs, [("db", ""), ("db.user", "shop"), ("db.password", ""), ("apiKey", ""), ("port", "80")]);
+}

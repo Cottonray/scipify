@@ -1,8 +1,11 @@
 //! scipify — reads source code without building it and writes a SCIP index. See README.md for usage.
 
+mod code;
+mod data;
 mod jvm;
 mod markup;
 mod model;
+mod names;
 mod resolve;
 mod script;
 mod syntax;
@@ -58,6 +61,14 @@ fn options() -> Result<Options> {
 }
 
 fn language(path: &str) -> Option<&'static str> {
+    match path.rsplit('/').next()? {
+        // Read only for the names imports use
+        "go.mod" => return Some("Go module"),
+        "Cargo.toml" => return Some("Cargo"),
+        // Generated, and nothing refers to its keys
+        "package-lock.json" | "npm-shrinkwrap.json" | "pnpm-lock.yaml" | "composer.lock" => return None,
+        _ => {}
+    }
     Some(match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
         "jsp" | "jspf" => "JSP",
         "html" | "htm" => "HTML",
@@ -66,6 +77,18 @@ fn language(path: &str) -> Option<&'static str> {
         "java" => "Java",
         "kt" | "kts" => "Kotlin",
         "xml" => "XML",
+        "go" => "Go",
+        "rs" => "Rust",
+        "c" => "C",
+        "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" | "inl" => "C++",
+        "cs" => "C#",
+        "py" | "pyi" => "Python",
+        "php" => "PHP",
+        "rb" | "rake" => "Ruby",
+        "swift" => "Swift",
+        "sh" | "bash" => "Shell",
+        "yaml" | "yml" => "YAML",
+        "json" | "jsonc" | "json5" => "JSON",
         _ => return None,
     })
 }
@@ -116,6 +139,24 @@ fn read(path: String, bytes: Vec<u8>) -> Option<File> {
             markup::xml(&mut file);
             return Some(file);
         }
+        "Go module" | "Cargo" => {
+            let mark = if language == "Cargo" { "name" } else { "module" };
+            let line = file.text.lines().find_map(|l| l.trim().strip_prefix(mark).filter(|r| r.starts_with([' ', '='])));
+            file.package = line.map_or(String::new(), |l| l.split("//").next().unwrap_or("").trim_matches([' ', '=', '"', '\'']).into());
+            return Some(file);
+        }
+        "Go" => tree_sitter_go::LANGUAGE.into(),
+        "Rust" => tree_sitter_rust::LANGUAGE.into(),
+        "C" => tree_sitter_c::LANGUAGE.into(),
+        "C++" => tree_sitter_cpp::LANGUAGE.into(),
+        "C#" => tree_sitter_c_sharp::LANGUAGE.into(),
+        "Python" => tree_sitter_python::LANGUAGE.into(),
+        "PHP" => tree_sitter_php::LANGUAGE_PHP.into(),
+        "Ruby" => tree_sitter_ruby::LANGUAGE.into(),
+        "Swift" => tree_sitter_swift::LANGUAGE.into(),
+        "Shell" => tree_sitter_bash::LANGUAGE.into(),
+        "YAML" => tree_sitter_yaml::LANGUAGE.into(),
+        "JSON" => tree_sitter_json::LANGUAGE.into(),
         "Java" => tree_sitter_java::LANGUAGE.into(),
         "Kotlin" => tree_sitter_kotlin_ng::LANGUAGE.into(),
         "TypeScript" if file.path.ends_with('x') => tree_sitter_typescript::LANGUAGE_TSX.into(),
@@ -125,10 +166,13 @@ fn read(path: String, bytes: Vec<u8>) -> Option<File> {
     let text = std::mem::take(&mut file.text);
     if let Some(tree) = syntax::parse(grammar, text.as_bytes()) {
         syntax::broken(&mut file, tree.root_node());
-        if matches!(language, "Java" | "Kotlin") {
-            jvm::extract(&mut file, text.as_bytes(), tree.root_node());
-        } else {
-            script::extract(&mut file, text.as_bytes(), tree.root_node());
+        let (source, root) = (text.as_bytes(), tree.root_node());
+        file.module = language == "JavaScript" && syntax::children(root).iter().any(|n| matches!(n.kind(), "import_statement" | "export_statement"));
+        match language {
+            "Java" | "Kotlin" => jvm::extract(&mut file, source, root),
+            "YAML" | "JSON" => data::extract(&mut file, source, root),
+            "JavaScript" if !file.module => script::extract(&mut file, source, root),
+            _ => code::extract(&mut file, source, root),
         }
     }
     file.text = text;

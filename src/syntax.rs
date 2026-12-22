@@ -47,11 +47,31 @@ pub fn literal(file: &mut File, value: &str, at: (u32, u32), elements: bool) {
         return;
     }
     let place = |start: usize, end: usize| Span { start: (at.0, at.1 + start as u32), end: (at.0, at.1 + end as u32) };
+    key(file, value, at);
     if UNIT.is_match(value) {
         file.refer(Target::Unit, value, place(0, value.len()));
     } else if elements {
         for m in ELEMENT.find_iter(value) {
             file.refer(Target::Element, m.as_str(), place(m.start(), m.end()));
         }
+    }
+}
+
+static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][\w-]*(\.[\w-]+)+$").unwrap());
+static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{([A-Za-z][\w-]*(?:\.[\w-]+)+)").unwrap());
+
+/// Finds dotted configuration keys: a whole string `a.b.c`, or `${a.b.c}` inside one.
+pub fn key(file: &mut File, value: &str, at: (u32, u32)) {
+    if value.contains('\n') || value.len() > 300 {
+        return;
+    }
+    let mut add = |name: &str, start: usize| {
+        file.refer(Target::Key, name, Span { start: (at.0, at.1 + start as u32), end: (at.0, at.1 + (start + name.len()) as u32) });
+    };
+    if KEY.is_match(value) {
+        add(value, 0);
+    }
+    for m in PLACEHOLDER.captures_iter(value).filter_map(|c| c.get(1)) {
+        add(m.as_str(), m.start());
     }
 }

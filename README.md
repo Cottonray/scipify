@@ -1,8 +1,8 @@
 # scipify
 
-A [SCIP](https://github.com/scip-code/scip) indexer for code that existing indexers cannot read: JSP pages, the
-jQuery-style JavaScript behind them, and Java or Kotlin projects you cannot build. It parses JSP, HTML, JavaScript,
-TypeScript, Java, Kotlin and Android XML with [tree-sitter](https://tree-sitter.github.io/) and writes `index.scip`.
+A [SCIP](https://github.com/scip-code/scip) indexer that needs no build. One binary reads 19 languages with
+[tree-sitter](https://tree-sitter.github.io/), links names across files and writes `index.scip`, including for code other
+indexers cannot read: JSP pages, the jQuery-style JavaScript behind them, and projects whose dependencies are missing.
 
 <p align="center">
   <picture>
@@ -34,10 +34,38 @@ It prints one line when done: `{"files":…,"symbols":…,"links":…,"ms":…}`
 
 Files over 2 MB are skipped. Files that are not UTF-8 are read as EUC-KR.
 
+## Languages
+
+| | Files | Links |
+|---|---|---|
+| JavaScript, TypeScript | `.js` `.mjs` `.cjs` `.jsx` `.ts` `.mts` `.cts` `.tsx` | imports, re-exports, `@/` paths, types, members, JSX components; globals in scripts without imports |
+| Java, Kotlin | `.java` `.kt` `.kts` | imports, types, members, inheritance |
+| Go | `.go`, `go.mod` | packages, methods, embedded structs |
+| Rust | `.rs`, `Cargo.toml` | modules, `use`, `impl`, calls inside macros |
+| C, C++ | `.c` `.h` `.cc` `.cpp` `.hpp` … | `#include`, macros, prototypes to definitions, classes |
+| Python | `.py` `.pyi` | imports, classes, `self` |
+| C#, PHP, Ruby, Swift | `.cs` `.php` `.rb` `.rake` `.swift` | types, members, inheritance, required files |
+| Shell | `.sh` `.bash` | functions, sourced and called scripts |
+| YAML, JSON | `.yaml` `.yml` `.json` `.jsonc` `.json5` | file paths, anchors, `$ref`; `"server.port"` in code to the key |
+| JSP, HTML, XML | `.jsp` `.jspf` `.html` `.htm` `.xml` | elements, scripts, includes, Android resources |
+
+Checked against the answers of each language's own compiler or analyzer, on open source code:
+
+| | Compared with | Links that are right | References found |
+|---|---|---|---|
+| Go standard library (5 packages) | `go/types` | 99.6% | 65% |
+| Rust: clap_builder, tokio | rust-analyzer | 99.0%, 98.0% | 79%, 51% |
+| Python standard library (12 files) | jedi | 97.9% | 78% |
+| C: tree-sitter | clang | 96.4% | 96% |
+
+Most of what is missing needs type inference, such as the result of a generic call. The values of YAML and JSON keys that
+look like passwords or tokens are left out of the index.
+
 ## Why
 
 - `scip-typescript` reads JavaScript but not JSP, and does not follow strings such as `$("#amount")` to the element.
-- `scip-java` has to build the project, which fails when private dependencies are missing.
+- `scip-java`, `scip-go`, `rust-analyzer` and `scip-clang` need a project that builds, which fails when private
+  dependencies are missing. When yours builds, they find more.
 
 <p align="center">
   <picture>

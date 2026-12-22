@@ -1,6 +1,7 @@
 //! Finds the definition each reference points to, once every file is read. Ambiguous references stay unlinked.
 
 use crate::model::{File, Kind, Span, Target};
+use crate::names::{Names, family, join};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 
@@ -14,6 +15,8 @@ pub struct Link {
 
 struct Index<'a> {
     files: &'a [File],
+    code: Names<'a>,
+    keys: HashMap<&'a str, Vec<Id>>,
     /// JavaScript globals
     scripts: HashMap<&'a str, Vec<Id>>,
     types: HashMap<&'a str, Vec<Id>>,
@@ -41,7 +44,7 @@ pub fn resolve(files: &[File]) -> Vec<Vec<Link>> {
     (0..files.len()).into_par_iter().map(|f| index.links(f)).collect()
 }
 
-fn common(a: &str, b: &str) -> usize {
+pub fn common(a: &str, b: &str) -> usize {
     a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y).count()
         + a.rsplit('/').skip(1).zip(b.rsplit('/').skip(1)).take_while(|(x, y)| x == y).count()
 }
@@ -50,6 +53,8 @@ impl<'a> Index<'a> {
     fn new(files: &'a [File]) -> Self {
         let mut index = Index {
             files,
+            code: Names::new(files),
+            keys: HashMap::new(),
             scripts: HashMap::new(),
             types: HashMap::new(),
             functions: HashMap::new(),
@@ -68,10 +73,15 @@ impl<'a> Index<'a> {
             index.stems.entry(file.stem()).or_default().push(f);
             index.names.entry(&file.defs[0].name).or_default().push(f);
             let jvm = matches!(file.language, "Java" | "Kotlin");
+            let code = family(file).is_some();
             for (d, def) in file.defs.iter().enumerate().skip(1) {
+                if code && def.kind != Kind::Element {
+                    continue;
+                }
                 let table = match def.kind {
                     Kind::Element => &mut index.elements,
                     Kind::Resource => &mut index.resources,
+                    Kind::Key => &mut index.keys,
                     _ if !jvm => &mut index.scripts,
                     k if k.is_type() => &mut index.types,
                     _ if def.parent.is_none() => &mut index.functions,
@@ -129,8 +139,32 @@ impl<'a> Index<'a> {
         found.max_by_key(|f| common(&self.files[**f].path, &file.path)).copied()
     }
 
+    /// The file a path names: next to this file, further up, or anywhere if only one file ends with it.
+    fn exact(&self, from: usize, path: &str) -> Option<usize> {
+        let found = self.names.get(path.rsplit('/').next()?)?;
+        let at = |whole: &str| found.iter().find(|f| **f != from && self.files[**f].path == whole).copied();
+        let mut base = Some(self.files[from].path.rsplit_once('/').map_or("", |(d, _)| d));
+        while let Some(b) = base {
+            if let Some(f) = at(&join(b, path)) {
+                return Some(f);
+            }
+            if path.starts_with('.') {
+                return None;
+            }
+            base = (!b.is_empty()).then(|| b.rsplit_once('/').map_or("", |(d, _)| d));
+        }
+        // Include folders are given to the compiler, not written in the source
+        let end = format!("/{}", path.trim_start_matches('/'));
+        let mut anywhere = found.iter().filter(|f| **f != from && self.files[**f].path.ends_with(&end));
+        let one = anywhere.next().filter(|_| anywhere.next().is_none()).copied();
+        one.filter(|_| path.contains('/') || matches!(self.files[from].language, "C" | "C++" | "Ruby"))
+    }
+
     /// The file sharing the longest path suffix. The front of the path is a URL set by the server, so it does not match.
     fn path(&self, from: usize, path: &str) -> Option<usize> {
+        if family(&self.files[from]).is_some() || matches!(self.files[from].language, "YAML" | "JSON") {
+            return self.exact(from, path);
+        }
         let name = path.rsplit('/').next().filter(|n| !n.is_empty())?;
         let same = |f: &usize| self.files[*f].path.rsplit('/').zip(path.rsplit('/')).take_while(|(a, b)| a == b).count();
         let near = &self.files[from].path;
@@ -273,6 +307,15 @@ impl<'a> Index<'a> {
                 Target::Jvm { local, class } => {
                     self.jvm(from, local, *class, &r.parts, &mut out);
                     continue;
+                }
+                Target::Code { local, owner } => {
+                    self.code.links(from, owner, local, &r.parts, &self.pages[from], &mut out);
+                    continue;
+                }
+                Target::Module => self.code.module(from, name).first().map(|f| (*f, 0)),
+                Target::Key => {
+                    let near = |id: &&Id| (id.0 == from, common(&self.files[id.0].path, &file.path));
+                    self.keys.get(name.as_str()).and_then(|found| found.iter().filter(|id| id.0 == from || !name.starts_with('&')).max_by_key(near)).copied()
                 }
                 Target::Type => self.type_named(from, name),
                 Target::Element => self.elements.get(name.as_str()).and_then(|found| {

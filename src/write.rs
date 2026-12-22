@@ -37,7 +37,8 @@ fn shape(kind: Kind) -> Shape {
         Kind::Constant => Shape::Constant,
         Kind::Variable => Shape::Variable,
         Kind::Element => Shape::Property,
-        Kind::Resource => Shape::Key,
+        Kind::Module => Shape::Module,
+        Kind::Resource | Kind::Key => Shape::Key,
     }
 }
 
