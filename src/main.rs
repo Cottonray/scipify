@@ -1,0 +1,164 @@
+//! scipify — reads source code without building it and writes a SCIP index. See README.md for usage.
+
+mod jvm;
+mod markup;
+mod model;
+mod resolve;
+mod script;
+mod syntax;
+mod write;
+
+use anyhow::{Context, Result, bail};
+use model::File;
+use rayon::prelude::*;
+use regex::Regex;
+use std::io::Read;
+use std::path::Path;
+use std::time::Instant;
+
+const USAGE: &str = "scipify [--name NAME] [--skip REGEX]... [--out index.scip] [--gaps gaps.tsv] <DIR | - (tar on stdin)>";
+/// Anything larger is bundled or generated.
+const LARGEST: u64 = 2 << 20;
+
+struct Options {
+    name: String,
+    skip: Vec<Regex>,
+    out: String,
+    /// Where to list unresolved references and unparsable spots
+    gaps: Option<String>,
+    from: String,
+}
+
+fn options() -> Result<Options> {
+    let mut o = Options { name: "source".into(), skip: vec![], out: "index.scip".into(), gaps: None, from: String::new() };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().with_context(|| format!("{arg} needs a value\n{USAGE}"));
+        match arg.as_str() {
+            "--name" => o.name = value()?,
+            "--skip" => o.skip.push(Regex::new(&value()?)?),
+            "--gaps" => o.gaps = Some(value()?),
+            "--out" => o.out = value()?,
+            _ if arg.starts_with("--") || !o.from.is_empty() => bail!("unknown argument: {arg}\n{USAGE}"),
+            _ => o.from = arg,
+        }
+    }
+    if o.from.is_empty() {
+        bail!(USAGE);
+    }
+    Ok(o)
+}
+
+fn language(path: &str) -> Option<&'static str> {
+    Some(match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "jsp" | "jspf" => "JSP",
+        "html" | "htm" => "HTML",
+        "js" | "mjs" | "cjs" | "jsx" => "JavaScript",
+        "ts" | "mts" | "cts" | "tsx" => "TypeScript",
+        "java" => "Java",
+        "kt" | "kts" => "Kotlin",
+        "xml" => "XML",
+        _ => return None,
+    })
+}
+
+/// Older Korean sources are EUC-KR.
+fn decode(bytes: Vec<u8>) -> String {
+    let text = String::from_utf8(bytes).unwrap_or_else(|e| encoding_rs::EUC_KR.decode(e.as_bytes()).0.into_owned());
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn sources(o: &Options) -> Result<Vec<(String, Vec<u8>)>> {
+    let wanted = |path: &str, size: u64| size <= LARGEST && language(path).is_some() && !o.skip.iter().any(|s| s.is_match(path));
+    let mut out = vec![];
+    if o.from == "-" {
+        for entry in tar::Archive::new(std::io::stdin().lock()).entries()? {
+            let mut entry = entry?;
+            let path = entry.path()?.to_string_lossy().into_owned();
+            if entry.header().entry_type().is_file() && wanted(&path, entry.size()) {
+                let mut bytes = vec![];
+                entry.read_to_end(&mut bytes)?;
+                out.push((path, bytes));
+            }
+        }
+    } else {
+        let root = Path::new(&o.from);
+        for entry in walkdir::WalkDir::new(root).into_iter().filter_entry(|e| e.file_name() != ".git") {
+            let entry = entry?;
+            let path = entry.path().strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+            if entry.file_type().is_file() && wanted(&path, entry.metadata()?.len()) {
+                out.push((path, std::fs::read(entry.path())?));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn read(path: String, bytes: Vec<u8>) -> Option<File> {
+    let language = language(&path)?;
+    let mut file = File::new(path, language, decode(bytes));
+    markup::describe(&mut file);
+    let grammar = match language {
+        "JSP" | "HTML" => {
+            markup::page(&mut file);
+            return Some(file);
+        }
+        "XML" => {
+            markup::xml(&mut file);
+            return Some(file);
+        }
+        "Java" => tree_sitter_java::LANGUAGE.into(),
+        "Kotlin" => tree_sitter_kotlin_ng::LANGUAGE.into(),
+        "TypeScript" if file.path.ends_with('x') => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        "TypeScript" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        _ => tree_sitter_javascript::LANGUAGE.into(),
+    };
+    let text = std::mem::take(&mut file.text);
+    if let Some(tree) = syntax::parse(grammar, text.as_bytes()) {
+        syntax::broken(&mut file, tree.root_node());
+        if matches!(language, "Java" | "Kotlin") {
+            jvm::extract(&mut file, text.as_bytes(), tree.root_node());
+        } else {
+            script::extract(&mut file, text.as_bytes(), tree.root_node());
+        }
+    }
+    file.text = text;
+    Some(file)
+}
+
+fn main() -> Result<()> {
+    let o = options()?;
+    let began = Instant::now();
+    // Scripts squeezed onto one line make deep syntax trees
+    rayon::ThreadPoolBuilder::new().stack_size(64 << 20).build_global()?;
+    let files: Vec<File> = sources(&o)?.into_par_iter().filter_map(|(path, bytes)| read(path, bytes)).collect();
+    let links = resolve::resolve(&files);
+    if let Some(path) = &o.gaps {
+        let mut out = String::new();
+        for (file, found) in files.iter().zip(&links) {
+            let done: std::collections::HashSet<_> = found.iter().map(|l| l.span.start).collect();
+            for (line, column) in &file.broken {
+                out += &format!("{}\t{}:{}:{}\tSyntax\t\n", file.language, file.path, line + 1, column + 1);
+            }
+            for r in file.refs.iter().filter(|r| !r.parts.iter().any(|p| done.contains(&p.1.start))) {
+                let name: Vec<_> = r.parts.iter().map(|p| p.0.as_str()).collect();
+                let kind = format!("{:?}", r.target);
+                out += &format!("{}\t{}:{}\t{}\t{}\n", file.language, file.path, r.parts[0].1.start.0 + 1, kind.split(' ').next().unwrap_or(""), name.join("."));
+            }
+        }
+        std::fs::write(path, out)?;
+    }
+    write::write(&files, &links, &o.name, Path::new(&o.out))?;
+    println!(
+        r#"{{"files":{},"symbols":{},"links":{},"ms":{}}}"#,
+        files.len(),
+        files.iter().map(|f| f.defs.len()).sum::<usize>(),
+        links.iter().map(Vec::len).sum::<usize>(),
+        began.elapsed().as_millis()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

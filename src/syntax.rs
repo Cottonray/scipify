@@ -1,0 +1,57 @@
+//! Small helpers for syntax trees, and rules the languages share.
+
+use crate::model::{File, Span, Target};
+use regex::Regex;
+use std::sync::LazyLock;
+use tree_sitter::{Language, Node, Parser, Tree};
+
+pub fn parse(language: Language, source: &[u8]) -> Option<Tree> {
+    let mut parser = Parser::new();
+    parser.set_language(&language).ok()?;
+    parser.parse(source, None)
+}
+
+/// Records spots that do not parse. Everything around them is still read.
+pub fn broken(file: &mut File, node: Node) {
+    if node.is_error() || node.is_missing() {
+        let at = node.start_position();
+        file.broken.push((at.row as u32, at.column as u32));
+    } else if node.has_error() {
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            broken(file, child);
+        }
+    }
+}
+
+pub fn span(node: Node) -> Span {
+    let (a, b) = (node.start_position(), node.end_position());
+    Span { start: (a.row as u32, a.column as u32), end: (b.row as u32, b.column as u32) }
+}
+
+pub fn text<'a>(node: Node, source: &'a [u8]) -> &'a str {
+    std::str::from_utf8(&source[node.byte_range()]).unwrap_or("")
+}
+
+pub fn children<'t>(node: Node<'t>) -> Vec<Node<'t>> {
+    node.named_children(&mut node.walk()).collect()
+}
+
+/// A code given to a screen or service, like `ORDER_01`. Whether such a file exists is checked later.
+static UNIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]{2,60}$").unwrap());
+static ELEMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#([A-Za-z_][\w-]*)").unwrap());
+
+/// Finds screen codes and page elements in a string. `at` is where the text inside the quotes starts.
+pub fn literal(file: &mut File, value: &str, at: (u32, u32), elements: bool) {
+    if value.contains('\n') || value.len() > 300 {
+        return;
+    }
+    let place = |start: usize, end: usize| Span { start: (at.0, at.1 + start as u32), end: (at.0, at.1 + end as u32) };
+    if UNIT.is_match(value) {
+        file.refer(Target::Unit, value, place(0, value.len()));
+    } else if elements {
+        for m in ELEMENT.find_iter(value) {
+            file.refer(Target::Element, m.as_str(), place(m.start(), m.end()));
+        }
+    }
+}

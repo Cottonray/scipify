@@ -1,0 +1,305 @@
+//! Finds the definition each reference points to, once every file is read. Ambiguous references stay unlinked.
+
+use crate::model::{File, Kind, Span, Target};
+use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
+
+/// File index, and definition index within it.
+pub type Id = (usize, usize);
+
+pub struct Link {
+    pub span: Span,
+    pub to: Id,
+}
+
+struct Index<'a> {
+    files: &'a [File],
+    /// JavaScript globals
+    scripts: HashMap<&'a str, Vec<Id>>,
+    types: HashMap<&'a str, Vec<Id>>,
+    functions: HashMap<&'a str, Vec<Id>>,
+    elements: HashMap<&'a str, Vec<Id>>,
+    resources: HashMap<&'a str, Vec<Id>>,
+    stems: HashMap<&'a str, Vec<usize>>,
+    names: HashMap<&'a str, Vec<usize>>,
+    members: HashMap<(Id, &'a str), usize>,
+    parents: HashMap<Id, Vec<&'a str>>,
+    /// Files loaded with each page. A script sees only what the pages that load it have
+    pages: Vec<HashSet<usize>>,
+    opened_by: Vec<Vec<usize>>,
+    /// Files loaded by layouts. Every screen shown inside a layout shares them
+    layout: HashSet<usize>,
+    /// The script a router pairs with a page by name: `X.js` for `X_V.jsp`
+    paired: Vec<Option<usize>>,
+}
+
+/// A script loaded by more pages than this is shared, so pages cannot narrow its candidates.
+const SHARED: usize = 60;
+
+pub fn resolve(files: &[File]) -> Vec<Vec<Link>> {
+    let index = Index::new(files);
+    (0..files.len()).into_par_iter().map(|f| index.links(f)).collect()
+}
+
+fn common(a: &str, b: &str) -> usize {
+    a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y).count()
+        + a.rsplit('/').skip(1).zip(b.rsplit('/').skip(1)).take_while(|(x, y)| x == y).count()
+}
+
+impl<'a> Index<'a> {
+    fn new(files: &'a [File]) -> Self {
+        let mut index = Index {
+            files,
+            scripts: HashMap::new(),
+            types: HashMap::new(),
+            functions: HashMap::new(),
+            elements: HashMap::new(),
+            resources: HashMap::new(),
+            stems: HashMap::new(),
+            names: HashMap::new(),
+            members: HashMap::new(),
+            parents: HashMap::new(),
+            pages: vec![],
+            opened_by: vec![vec![]; files.len()],
+            layout: HashSet::new(),
+            paired: vec![],
+        };
+        for (f, file) in files.iter().enumerate() {
+            index.stems.entry(file.stem()).or_default().push(f);
+            index.names.entry(&file.defs[0].name).or_default().push(f);
+            let jvm = matches!(file.language, "Java" | "Kotlin");
+            for (d, def) in file.defs.iter().enumerate().skip(1) {
+                let table = match def.kind {
+                    Kind::Element => &mut index.elements,
+                    Kind::Resource => &mut index.resources,
+                    _ if !jvm => &mut index.scripts,
+                    k if k.is_type() => &mut index.types,
+                    _ if def.parent.is_none() => &mut index.functions,
+                    _ => &mut index.functions,
+                };
+                if !(jvm && def.parent.is_some() && !def.kind.is_type()) {
+                    table.entry(&def.name).or_default().push((f, d));
+                }
+                if let Some(p) = def.parent.filter(|_| jvm) {
+                    index.members.entry(((f, p), def.name.as_str())).or_insert(d);
+                }
+            }
+            for (d, name) in &file.parents {
+                index.parents.entry((f, *d)).or_default().push(name);
+            }
+        }
+        index.paired = (0..files.len()).map(|f| index.script_of(f)).collect();
+        let direct: Vec<Vec<usize>> = files
+            .par_iter()
+            .enumerate()
+            .map(|(f, file)| file.refs.iter().filter(|r| r.target == Target::Path).filter_map(|r| index.path(f, &r.parts[0].0)).chain(index.paired[f]).collect())
+            .collect();
+        index.pages = (0..files.len())
+            .into_par_iter()
+            .map(|f| {
+                let mut seen = HashSet::new();
+                let mut todo = direct[f].clone();
+                while let Some(next) = todo.pop() {
+                    if seen.insert(next) {
+                        todo.extend(&direct[next]);
+                    }
+                }
+                seen
+            })
+            .collect();
+        for (page, opened) in index.pages.iter().enumerate() {
+            for f in opened {
+                index.opened_by[*f].push(page);
+            }
+            if files[page].path.to_ascii_lowercase().split('/').rev().skip(1).any(|d| d == "layout" || d == "layouts") {
+                index.layout.extend(opened);
+            }
+        }
+        index
+    }
+
+    /// The script named after a page. The router loads it by name, so the JSP does not mention it.
+    fn script_of(&self, page: usize) -> Option<usize> {
+        let file = &self.files[page];
+        if file.language != "JSP" {
+            return None;
+        }
+        let name = file.stem().strip_suffix("_V")?;
+        let found = self.stems.get(name)?.iter().filter(|f| self.files[**f].language == "JavaScript");
+        found.max_by_key(|f| common(&self.files[**f].path, &file.path)).copied()
+    }
+
+    /// The file sharing the longest path suffix. The front of the path is a URL set by the server, so it does not match.
+    fn path(&self, from: usize, path: &str) -> Option<usize> {
+        let name = path.rsplit('/').next().filter(|n| !n.is_empty())?;
+        let same = |f: &usize| self.files[*f].path.rsplit('/').zip(path.rsplit('/')).take_while(|(a, b)| a == b).count();
+        let near = &self.files[from].path;
+        // Minified files are usually skipped, so fall back to the original
+        let found = self.names.get(name).or_else(|| self.names.get(name.replace(".min.", ".").as_str()))?;
+        found.iter().filter(|f| **f != from).max_by_key(|f| (same(f), common(&self.files[**f].path, near))).copied()
+    }
+
+    fn unit(&self, from: usize, name: &str) -> Option<usize> {
+        let near = &self.files[from].path;
+        let action = format!("{name}_A");
+        let view = format!("{name}_V");
+        for (stem, end) in [(action.as_str(), "jsp"), (&view, "jsp"), (name, "jsp"), (name, "html"), (name, "xml"), (name, "js")] {
+            let found = self.stems.get(stem).into_iter().flatten().filter(|f| **f != from && self.files[**f].path.ends_with(&format!(".{end}")));
+            if let Some(f) = found.max_by_key(|f| common(&self.files[**f].path, near)) {
+                return Some(*f);
+            }
+        }
+        None
+    }
+
+    /// Among globals of the same name, prefer the same file, then the same page, then a unique one.
+    fn visible(&self, from: usize, found: &[Id]) -> Option<Id> {
+        if let Some(id) = found.iter().find(|id| id.0 == from) {
+            return Some(*id);
+        }
+        if let Some(id) = found.iter().find(|id| self.pages[from].contains(&id.0)) {
+            return Some(*id);
+        }
+        let pages = &self.opened_by[from];
+        if pages.len() <= SHARED {
+            if let Some(id) = found.iter().find(|id| pages.iter().any(|p| *p == id.0 || self.pages[*p].contains(&id.0))) {
+                return Some(*id);
+            }
+        }
+        // Screen scripts run inside a layout. A standalone HTML page sees only what it loads
+        if self.files[from].language != "HTML" {
+            if let Some(id) = found.iter().find(|id| self.layout.contains(&id.0)) {
+                return Some(*id);
+            }
+        }
+        (found.len() == 1).then(|| found[0])
+    }
+
+    fn type_named(&self, from: usize, name: &str) -> Option<Id> {
+        let short = name.rsplit('.').next()?;
+        let found = self.types.get(short)?;
+        let file = &self.files[from];
+        if let Some(id) = found.iter().find(|id| id.0 == from) {
+            return Some(*id);
+        }
+        let full = |id: &&Id| format!("{}.{short}", self.files[id.0].package);
+        let wanted = |package: &str| found.iter().find(|id| self.files[id.0].package == package).copied();
+        if name.contains('.') && !name.starts_with('.') {
+            return found.iter().find(|id| full(id) == name).copied();
+        }
+        for import in &file.imports {
+            if import.ends_with(&format!(".{short}")) {
+                // Imported by name but not in this source: it belongs to a library
+                return found.iter().find(|id| full(id) == *import).copied();
+            }
+        }
+        wanted(&file.package)
+            .or_else(|| file.imports.iter().filter_map(|i| i.strip_suffix(".*")).find_map(wanted))
+            .or_else(|| (found.len() == 1).then(|| found[0]))
+    }
+
+    fn member(&self, owner: Id, name: &str, depth: usize) -> Option<Id> {
+        if let Some(d) = self.members.get(&(owner, name)) {
+            return Some((owner.0, *d));
+        }
+        if depth == 0 {
+            return None;
+        }
+        self.parents.get(&owner)?.iter().find_map(|p| self.member(self.type_named(owner.0, p)?, name, depth - 1))
+    }
+
+    fn function(&self, from: usize, name: &str) -> Option<Id> {
+        let found = self.functions.get(name)?;
+        let file = &self.files[from];
+        found
+            .iter()
+            .find(|id| {
+                let package = &self.files[id.0].package;
+                id.0 == from || *package == file.package || file.imports.iter().any(|i| *i == format!("{package}.{name}") || *i == format!("{package}.*"))
+            })
+            .copied()
+    }
+
+    fn jvm(&self, from: usize, local: &Option<String>, class: Option<usize>, parts: &[(String, Span)], out: &mut Vec<Link>) {
+        let kind_of = |id: Id| &self.files[id.0].defs[id.1];
+        let type_of = |id: Id| if kind_of(id).kind.is_type() { Some(id) } else { self.type_named(id.0, &kind_of(id).ty).filter(|_| !kind_of(id).ty.is_empty()) };
+        let class = class.map(|c| (from, c));
+        let (first, span) = &parts[0];
+        let mut owner = match local {
+            Some(ty) if ty.is_empty() => return,
+            Some(ty) => self.type_named(from, ty),
+            None if first == "this" => class,
+            None => {
+                // Inner classes can use members of the outer class
+                let mut at = class;
+                let mut found = None;
+                while let Some(c) = at.filter(|_| found.is_none()) {
+                    found = self.member(c, first, 5);
+                    at = kind_of(c).parent.map(|p| (from, p));
+                }
+                let found = found.or_else(|| self.type_named(from, first)).or_else(|| self.function(from, first));
+                let Some(id) = found else { return };
+                out.push(Link { span: *span, to: id });
+                type_of(id)
+            }
+        };
+        for (name, span) in &parts[1..] {
+            let Some(id) = owner.and_then(|o| self.member(o, name, 5)) else { return };
+            out.push(Link { span: *span, to: id });
+            owner = type_of(id);
+        }
+    }
+
+    fn links(&self, from: usize) -> Vec<Link> {
+        let file = &self.files[from];
+        let mut out = vec![];
+        // Not written anywhere in the source, so attach it to the start of the file
+        out.extend(self.paired[from].map(|to| Link { span: Span::default(), to: (to, 0) }));
+        for r in &file.refs {
+            let (name, span) = &r.parts[0];
+            let to = match &r.target {
+                Target::Script => {
+                    // Try the longest name first: a.b.c, then a.b, then a
+                    let mut full: Vec<&str> = r.parts.iter().map(|p| p.0.as_str()).take(5).collect();
+                    let mut hit = None;
+                    while !full.is_empty() && hit.is_none() {
+                        let found = self.scripts.get(full.join(".").as_str()).and_then(|found| self.visible(from, found));
+                        hit = found.map(|id| Link { span: r.parts[full.len() - 1].1, to: id });
+                        full.pop();
+                    }
+                    out.extend(hit);
+                    continue;
+                }
+                Target::Jvm { local, class } => {
+                    self.jvm(from, local, *class, &r.parts, &mut out);
+                    continue;
+                }
+                Target::Type => self.type_named(from, name),
+                Target::Element => self.elements.get(name.as_str()).and_then(|found| {
+                    let found: Vec<Id> = found.iter().copied().filter(|id| id.0 == from || self.pages[from].contains(&id.0) || self.together(from, id.0)).collect();
+                    found.into_iter().max_by_key(|id| (id.0 == from, common(&self.files[id.0].path, &file.path)))
+                }),
+                Target::Unit => self.unit(from, name).map(|f| (f, 0)),
+                Target::Path => self.path(from, name).map(|f| (f, 0)),
+                Target::Resource => {
+                    let near = |f: usize| common(&self.files[f].path, &file.path);
+                    let (kind, short) = name.split_once('/').unwrap_or(("", name));
+                    let folder = format!("/res/{kind}");
+                    match self.resources.get(name.as_str()) {
+                        Some(found) => found.iter().max_by_key(|id| (id.0 == from, near(id.0))).copied(),
+                        None => self.stems.get(short).into_iter().flatten().filter(|f| self.files[**f].path.contains(&folder)).max_by_key(|f| near(**f)).map(|f| (*f, 0)),
+                    }
+                }
+            };
+            if let Some(to) = to.filter(|to| *to != (from, 0)) {
+                out.push(Link { span: *span, to });
+            }
+        }
+        out
+    }
+
+    /// Whether a script and a page are loaded together.
+    fn together(&self, script: usize, page: usize) -> bool {
+        self.pages[page].contains(&script) || self.opened_by[script].len() <= SHARED && self.opened_by[script].iter().any(|p| self.pages[*p].contains(&page))
+    }
+}
