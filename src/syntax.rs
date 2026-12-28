@@ -79,6 +79,17 @@ pub fn called(script: &str, at: (u32, u32)) -> Option<Vec<(String, Span)>> {
     Some(parts)
 }
 
+/// The command a page sends its app by name, and where the name is written: `app.callNative('scan', …)`.
+pub fn command(call: Node, source: &[u8]) -> Option<(String, Span)> {
+    let verb = call.child_by_field_name("function").filter(|f| f.kind() == "member_expression")?.child_by_field_name("property")?;
+    if !matches!(text(verb, source), "callNative" | "callHandler") {
+        return None;
+    }
+    let first = call.child_by_field_name("arguments")?.named_child(0).filter(|a| a.kind() == "string" && a.named_child_count() == 1)?;
+    let name = first.named_child(0).filter(|n| n.kind() == "string_fragment")?;
+    Some((text(name, source).to_string(), span(name)))
+}
+
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][\w-]*(\.[\w-]+)+$").unwrap());
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{([A-Za-z][\w-]*(?:\.[\w-]+)+)").unwrap());
 

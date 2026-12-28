@@ -2,7 +2,7 @@
 //! shell, Swift, TypeScript, and JavaScript modules.
 
 use crate::model::{Def, File, Kind, Ref, Span, Target, Use, brief};
-use crate::syntax::{called, children, key, literal, span, text};
+use crate::syntax::{called, command, children, key, literal, span, text};
 use crate::sql::{self, Piece};
 use regex::Regex;
 use std::collections::{HashMap, VecDeque};
@@ -646,11 +646,20 @@ impl<'a> Code<'a> {
     /// `controller.add(self, name: "App")` lets web pages post messages to the app as `App`.
     fn handler(&mut self, node: Node) {
         let callee = node.named_child(0).map(|c| c.child_by_field_name("suffix").and_then(|s| s.child_by_field_name("suffix")).unwrap_or(c));
-        if callee.is_none_or(|c| !matches!(self.text(c), "add" | "addScriptMessageHandler")) {
+        let callee = callee.map_or("", |c| self.text(c));
+        if !matches!(callee, "add" | "addScriptMessageHandler" | "registerHandler") {
             return;
         }
         let values: Vec<Node> = children(node).into_iter().filter(|c| c.kind() == "call_suffix").flat_map(children).filter(|c| c.kind() == "value_arguments").flat_map(children).collect();
         let label = |a: &Node| a.child_by_field_name("name").map(|n| self.text(n));
+        if callee == "registerHandler" {
+            // `bridge.registerHandler("scan") { … }` answers the command a page sends by that name
+            let first = values.first().filter(|a| label(a).is_none()).and_then(|a| a.child_by_field_name("value"));
+            let Some(name) = first.filter(|n| n.kind() == "line_string_literal" && n.named_child_count() == 1).and_then(|n| n.named_child(0)) else { return };
+            let def = self.file.define(Def { name: self.text(name).into(), kind: Kind::Bridge, span: span(name), body: span(node), parent: self.parent, ty: String::new(), doc: String::new() });
+            self.file.commands.insert(def);
+            return;
+        }
         let object = values.first().filter(|a| label(a).is_none()).and_then(|a| a.child_by_field_name("value"));
         let name = values.iter().find(|a| label(a) == Some("name")).and_then(|a| a.child_by_field_name("value"));
         let (Some(object), Some(name)) = (object, name.filter(|n| n.kind() == "line_string_literal" && n.named_child_count() == 1).and_then(|n| n.named_child(0))) else { return };
@@ -737,6 +746,9 @@ impl<'a> Code<'a> {
         }
         let kind = node.kind();
         let of = |name: &str| node.child_by_field_name(name);
+        if kind == "call_expression" && matches!(self.lang, "TypeScript" | "JavaScript") && let Some((name, at)) = command(node, self.source) {
+            self.file.refer(Target::Command, name, at);
+        }
         if matches!(self.lang, "C" | "C++") {
             match kind {
                 "function_definition" | "declaration" | "field_declaration" => return self.c_declaration(node),

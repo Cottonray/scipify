@@ -117,7 +117,7 @@ or leaves the reference unlinked.
 | Shared scripts | globals from scripts that JSPs under `layout/` load |
 | Java and Kotlin | types, members, inheritance, imports, including the Java inside JSP |
 | Android | `R.string.x`, `@string/x`, layouts, manifest classes |
-| Pages inside apps | `App.scan()` in a page → the `@JavascriptInterface` method of the Android app that shows it; `webkit.messageHandlers.App.postMessage()` → the handler in Swift; `evaluateJavascript("done()")` in the app → the function of the page |
+| Pages inside apps | `App.scan()` in a page → the `@JavascriptInterface` method of the Android app that shows it; `webkit.messageHandlers.App.postMessage()` → the handler in Swift; `app.callNative('scan', …)` → the handler the app keeps under that name; `evaluateJavascript("done()")` in the app → the function of the page |
 
 The `_V` (view) and `_A` (action) suffixes are a naming convention; projects without it still get everything else.
 
@@ -125,14 +125,22 @@ A page is linked to the app that shows it when both are indexed together and the
 `addJavascriptInterface(Scanner(this), "App")` in Java or Kotlin, `controller.add(self, name: "App")` in Swift. The name
 leads to that line, the call to the method that answers.
 
+An app that takes every call through one entry is sent a command by name: `app.callNative('scan', {…})` or
+`bridge.callHandler('scan', …)` in a page. The name is linked to the handler registered under it,
+`registerHandler("scan", …)` in Java, Kotlin or Swift, or to the method the app names after it between underscores,
+`_scan_`. The Android app and the iOS app may each answer. A name that two files of one app answer is left unlinked.
+
 The app calls back by running a script, and the script is linked by the first function it calls:
 `evaluateJavascript("done('" + id + "')")` and `loadUrl("javascript:done()")` in Java or Kotlin,
 `evaluateJavaScript("done()")` in Swift. The string may be kept in a local of the same function, and in Java and Kotlin
 in a member of the class. Nothing says which page the app shows, so the function is linked only when one file defines
 it. `window.done = …` in a module is such a definition, also for the plain scripts of the page.
 
-Bridge names kept in constants, scripts that do not begin with the call, Objective-C and custom URL schemes are not
-linked.
+Bridge names kept in constants, command names that are not written out as a string, scripts that do not begin with the
+call, Objective-C and custom URL schemes are not linked.
+
+A type written inside another (`Cache.Entry`) goes by its short name only in its own file and where it is imported, so
+the `Map.Entry` of a library or a part of a package name is not taken for it.
 
 ## Test
 

@@ -22,11 +22,15 @@ struct Index<'a> {
     /// JavaScript globals
     scripts: HashMap<&'a str, Vec<Id>>,
     types: HashMap<&'a str, Vec<Id>>,
+    /// Types by their full name: the package, the types they are written inside, and their own name
+    full: HashMap<String, Id>,
     functions: HashMap<&'a str, Vec<Id>>,
     elements: HashMap<&'a str, Vec<Id>>,
     resources: HashMap<&'a str, Vec<Id>>,
     /// Names apps give their web pages, and the methods pages may call
     bridges: HashMap<&'a str, Vec<Id>>,
+    /// What an app answers a command with, by the name of the command
+    answers: HashMap<&'a str, Vec<Id>>,
     exposed: HashMap<&'a str, Vec<Id>>,
     stems: HashMap<&'a str, Vec<usize>>,
     names: HashMap<&'a str, Vec<usize>>,
@@ -49,6 +53,19 @@ pub fn resolve(files: &[File]) -> Vec<Vec<Link>> {
     (0..files.len()).into_par_iter().map(|f| index.links(f)).collect()
 }
 
+/// The full name of a type: its package, the types it is written inside, and its own name.
+fn full(file: &File, d: usize) -> String {
+    let mut names = vec![file.defs[d].name.as_str()];
+    let mut outer = file.defs[d].parent;
+    while let Some(o) = outer.filter(|o| file.defs[*o].kind.is_type()) {
+        names.push(&file.defs[o].name);
+        outer = file.defs[o].parent;
+    }
+    names.extend(Some(file.package.as_str()).filter(|p| !p.is_empty()));
+    names.reverse();
+    names.join(".")
+}
+
 pub fn common(a: &str, b: &str) -> usize {
     a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y).count()
         + a.rsplit('/').skip(1).zip(b.rsplit('/').skip(1)).take_while(|(x, y)| x == y).count()
@@ -63,10 +80,12 @@ impl<'a> Index<'a> {
             keys: HashMap::new(),
             scripts: HashMap::new(),
             types: HashMap::new(),
+            full: HashMap::new(),
             functions: HashMap::new(),
             elements: HashMap::new(),
             resources: HashMap::new(),
             bridges: HashMap::new(),
+            answers: HashMap::new(),
             exposed: HashMap::new(),
             stems: HashMap::new(),
             names: HashMap::new(),
@@ -84,8 +103,14 @@ impl<'a> Index<'a> {
             let code = family(file).is_some() || !file.areas.is_empty();
             for (d, def) in file.defs.iter().enumerate().skip(1) {
                 if def.kind == Kind::Bridge {
-                    index.bridges.entry(&def.name).or_default().push((f, d));
+                    let table = if file.commands.contains(&d) { &mut index.answers } else { &mut index.bridges };
+                    table.entry(&def.name).or_default().push((f, d));
                     continue;
+                }
+                // Apps that find the handler of a command by its name write it between underscores: `_scan_`
+                let handles = matches!(file.language, "Java" | "Kotlin" | "Swift") && matches!(def.kind, Kind::Method | Kind::Function);
+                if let Some(name) = def.name.strip_prefix('_').and_then(|n| n.strip_suffix('_')).filter(|n| handles && !n.is_empty()) {
+                    index.answers.entry(name).or_default().push((f, d));
                 }
                 if file.exposed.contains(&d) {
                     index.exposed.entry(&def.name).or_default().push((f, d));
@@ -108,6 +133,9 @@ impl<'a> Index<'a> {
                 };
                 if !(jvm && def.parent.is_some() && !def.kind.is_type()) {
                     table.entry(&def.name).or_default().push((f, d));
+                }
+                if jvm && def.kind.is_type() {
+                    index.full.entry(full(file, d)).or_insert((f, d));
                 }
                 if let Some(p) = def.parent.filter(|_| jvm) {
                     index.members.entry(((f, p), def.name.as_str())).or_insert(d);
@@ -232,23 +260,30 @@ impl<'a> Index<'a> {
         let short = name.rsplit('.').next()?;
         let found = self.types.get(short)?;
         let file = &self.files[from];
+        let is_type = |id: &Id| self.files[id.0].defs[id.1].kind.is_type();
+        if let Some((before, _)) = name.rsplit_once('.').filter(|_| !name.starts_with('.')) {
+            // A full name, or a type written inside the one named before it: `Map.Entry` is no other Entry
+            return self.full.get(name).copied().or_else(|| {
+                let outer = self.type_named(from, before)?;
+                self.full.get(&format!("{}.{short}", full(&self.files[outer.0], outer.1))).copied()
+            });
+        }
         if let Some(id) = found.iter().find(|id| id.0 == from) {
             return Some(*id);
-        }
-        let full = |id: &&Id| format!("{}.{short}", self.files[id.0].package);
-        let wanted = |package: &str| found.iter().find(|id| self.files[id.0].package == package).copied();
-        if name.contains('.') && !name.starts_with('.') {
-            return found.iter().find(|id| full(id) == name).copied();
         }
         for import in &file.imports {
             if import.ends_with(&format!(".{short}")) {
                 // Imported by name but not in this source: it belongs to a library
-                return found.iter().find(|id| full(id) == *import).copied();
+                return self.full.get(import.as_str()).copied();
             }
         }
-        wanted(&file.package)
-            .or_else(|| file.imports.iter().filter_map(|i| i.strip_suffix(".*")).find_map(wanted))
-            .or_else(|| (found.len() == 1).then(|| found[0]))
+        // A type written inside another goes by its short name only where it is imported: `import a.Outer.*`
+        let within = |outer: &str| self.full.get(&format!("{outer}.{short}")).copied();
+        let own = if file.package.is_empty() { self.full.get(short).copied() } else { within(&file.package) };
+        own.or_else(|| file.imports.iter().filter_map(|i| i.strip_suffix(".*")).find_map(within)).or_else(|| {
+            let mut top = found.iter().filter(|id| !self.files[id.0].defs[id.1].parent.is_some_and(|p| is_type(&(id.0, p))));
+            top.next().filter(|_| top.next().is_none()).copied()
+        })
     }
 
     fn member(&self, owner: Id, name: &str, depth: usize) -> Option<Id> {
@@ -359,6 +394,21 @@ impl<'a> Index<'a> {
                     match hit {
                         Some(link) => out.push(link),
                         None => self.bridge(&r.parts, &mut out),
+                    }
+                    continue;
+                }
+                Target::Command => {
+                    // The Android app and the iOS app may each answer the same command
+                    for swift in [false, true] {
+                        let mut found: Vec<&Id> = self.answers.get(name.as_str()).into_iter().flatten().filter(|id| (self.files[id.0].language == "Swift") == swift).collect();
+                        // A handler registered under the name says more than a method that carries it
+                        let registered = |id: &&Id| self.files[id.0].defs[id.1].kind == Kind::Bridge;
+                        if found.iter().any(registered) {
+                            found.retain(registered);
+                        }
+                        if let Some(first) = found.first().filter(|first| found.iter().all(|id| id.0 == first.0)) {
+                            out.push(Link { span: *span, to: **first });
+                        }
                     }
                     continue;
                 }

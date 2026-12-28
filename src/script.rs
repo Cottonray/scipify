@@ -1,7 +1,7 @@
 //! JavaScript and TypeScript. Global names and members of global objects count as definitions.
 
 use crate::model::{Def, File, Kind, Ref, Span, Target, brief};
-use crate::syntax::{children, literal, span, text};
+use crate::syntax::{children, command, literal, span, text};
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -313,6 +313,9 @@ impl<'a> Script<'a> {
             }
             "call_expression" => {
                 self.by_id(node);
+                if let Some((name, at)) = command(node, self.source) {
+                    self.file.refer(Target::Command, name, at);
+                }
                 children(node).into_iter().for_each(|c| self.walk(c));
             }
             "variable_declarator" => {

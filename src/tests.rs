@@ -383,6 +383,63 @@ fn apps_call_the_pages_they_show() {
 }
 
 #[test]
+fn pages_send_commands_by_name() {
+    let files = load(&[
+        ("app/src/main/java/com/shop/Actions.kt", "package com.shop\nclass Actions {\n    fun _openCamera_(info: Info?) {}\n    fun _share_(info: Info?) {}\n    fun _twice_(info: Info?) {}\n    fun plain(info: Info?) {}\n}"),
+        (
+            "app/src/main/java/com/shop/More.java",
+            "package com.shop;\npublic class More {\n    void _twice_(Info info) {}\n    void open(Bridge bridge) {\n        bridge.registerHandler(\"pickFile\", new Handler());\n        bridge.registerHandler(NAME, new Handler());\n    }\n}",
+        ),
+        ("ios/Actions.swift", "class Actions {\n    func open(bridge: Bridge) {\n        bridge.registerHandler(\"share\") { data, done in }\n    }\n    func _openCamera_(info: Info) {}\n}"),
+        (
+            "web/menu.js",
+            "function open(name, kind) {\n    app.callNative('openCamera', { mode: 'qr' }, function (res) {});\n    bridge.callHandler('share', {});\n    bridge.callHandler(\"pickFile\");\n    app.callNative('twice');\n    app.callNative('plain');\n    app.callNative(name);\n    app.callNative('open' + kind);\n    app.other('share');\n}",
+        ),
+        ("web/menu.ts", "export function share(): void {\n    (window as any).app.callNative('share', {});\n}"),
+        ("web/page.html", "<button onclick=\"app.callNative('openCamera', {})\">Scan</button>"),
+    ]);
+    let found = links(&files);
+    // A method the app names after the command, in the Android app and in the iOS app
+    has(&found, "menu.js:2 \u{2192} Actions.kt:_openCamera_");
+    has(&found, "menu.js:2 \u{2192} Actions.swift:_openCamera_");
+    has(&found, "page.html:1 \u{2192} Actions.kt:_openCamera_");
+    has(&found, "menu.ts:2 \u{2192} Actions.kt:_share_");
+    // A handler registered under the name
+    has(&found, "menu.js:3 \u{2192} Actions.swift:share");
+    has(&found, "menu.js:4 \u{2192} More.java:pickFile");
+    // A name two files answer, a method without the underscores, a name that is not written out, another call
+    let lines = |file: &str, from: usize| (from..=9).map(|n| format!("{file}:{n} \u{2192} ")).collect::<Vec<_>>();
+    assert!(!found.iter().any(|l| lines("menu.js", 5).iter().any(|start| l.starts_with(start))), "{found:#?}");
+}
+
+#[test]
+fn a_type_inside_another_needs_its_outer_name() {
+    let files = load(&[
+        ("app/src/com/app/Cache.java", "package com.app;\npublic class Cache {\n    public static class Entry {}\n    public static class data {}\n}"),
+        ("server/src/com/shop/Order.java", "package com.shop;\npublic class Order {}"),
+        (
+            "server/src/com/shop/Report.java",
+            "package com.shop;\nimport java.util.Map;\npublic class Report {\n    void run(Map<String, String> rows) {\n        for (Map.Entry<String, String> row : rows.entrySet()) {}\n        com.vendor.data.Device device = new com.vendor.data.Device();\n        Cache.Entry kept = null;\n        Order order = null;\n        com.app.Cache.Entry same = null;\n    }\n}",
+        ),
+        ("server/src/com/shop/Rows.java", "package com.shop;\nimport java.util.Map.*;\nclass Rows {\n    Entry<String, String> first;\n}"),
+        ("server/src/com/shop/Uses.java", "package com.shop;\nimport com.app.Cache.Entry;\nclass Uses {\n    Entry kept;\n}"),
+        ("server/src/com/shop/Stars.java", "package com.shop;\nimport com.app.Cache.*;\nclass Stars {\n    Entry kept;\n}"),
+        ("server/src/com/shop/Lines.kt", "package com.shop\nclass Lines {\n    fun run(rows: Map<String, String>) {\n        val first: Map.Entry<String, String>? = null\n        val kept: Cache.Entry? = null\n    }\n}"),
+    ]);
+    let found = links(&files);
+    has(&found, "Report.java:7 \u{2192} Cache.java:Cache");
+    has(&found, "Report.java:7 \u{2192} Cache.java:Entry");
+    has(&found, "Report.java:8 \u{2192} Order.java:Order");
+    has(&found, "Report.java:9 \u{2192} Cache.java:Entry");
+    has(&found, "Uses.java:4 \u{2192} Cache.java:Entry");
+    has(&found, "Stars.java:4 \u{2192} Cache.java:Entry");
+    has(&found, "Lines.kt:5 \u{2192} Cache.java:Entry");
+    // The Entry of a library's Map and a part of a package name are not the app's types
+    let wrong = ["Report.java:5 ", "Report.java:6 ", "Rows.java:4 ", "Lines.kt:4 "];
+    assert!(!found.iter().any(|l| wrong.iter().any(|start| l.starts_with(start)) && (l.ends_with(":Entry") || l.ends_with(":data"))), "{found:#?}");
+}
+
+#[test]
 fn settings_link_to_code_and_files() {
     let found = links(&load(&[
         ("config/app.yaml", "server:\n  port: &port 8080\n  admin: *port\ninclude: ./extra.json\nscript: scripts/run.sh\n"),

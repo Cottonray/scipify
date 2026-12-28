@@ -32,11 +32,10 @@ impl<'a> Jvm<'a> {
         text(node, self.source)
     }
 
-    /// The leading name of a type: List for `List<Foo>`, C for `a.b.C`.
+    /// The name of a type as it is written, without what it is given: List for `List<Foo>`, Outer.Inner for `Outer.Inner?`.
     fn type_name(&self, node: Node) -> String {
         let whole = self.text(node);
-        let head = whole.split(['<', '?', '[', '(', ' ']).next().unwrap_or("");
-        head.rsplit('.').next().unwrap_or("").to_string()
+        whole.split(['<', '?', '[', '(', ' ']).next().unwrap_or("").to_string()
     }
 
     fn typed(&self, node: Node) -> String {
@@ -166,11 +165,19 @@ impl<'a> Jvm<'a> {
         }
         let callee = node.child_by_field_name("name").or_else(|| parts.first().map(|c| if c.kind() == "navigation_expression" { children(*c).pop().unwrap_or(*c) } else { *c }));
         let callee = callee.map_or("", |c| self.text(c));
-        if !matches!(callee, "addJavascriptInterface" | "evaluateJavascript") {
+        if !matches!(callee, "addJavascriptInterface" | "evaluateJavascript" | "registerHandler") {
             return;
         }
         let list = node.child_by_field_name("arguments").or_else(|| parts.iter().find(|c| c.kind() == "value_arguments").copied());
         let values: Vec<Node> = list.map_or(vec![], children).into_iter().map(|a| a.named_child(0).filter(|_| a.kind() == "value_argument").unwrap_or(a)).collect();
+        if callee == "registerHandler" {
+            // `bridge.registerHandler("scan", …)` answers the command a page sends by that name
+            let name = values.first().filter(|v| v.kind() == "string_literal" && v.named_child_count() == 1).and_then(|v| v.named_child(0));
+            let Some(name) = name.filter(|n| matches!(n.kind(), "string_fragment" | "string_content")) else { return };
+            let def = self.file.define(Def { name: self.text(name).into(), kind: Kind::Bridge, span: span(name), body: span(node), parent: self.class, ty: String::new(), doc: String::new() });
+            self.file.commands.insert(def);
+            return;
+        }
         if callee == "evaluateJavascript" {
             let found = values.first().and_then(|v| if v.kind() == "identifier" { self.given(node, self.text(*v)) } else { Some(*v) }).and_then(|v| self.head(v));
             // One that starts with javascript: is read where it is written
@@ -321,11 +328,18 @@ impl<'a> Jvm<'a> {
                 }
                 self.scopes.pop();
             }
-            "type_identifier" => self.file.refer(Target::Type, self.text(node), span(node)),
+            "type_identifier" => {
+                // In `a.b.C` only the first name stands alone: the others are read with what is written before them
+                let before = node.parent().filter(|p| p.kind() == "scoped_type_identifier" && p.named_child(0).is_some_and(|first| first.id() != node.id()));
+                let name = before.map(|p| self.text(p)).filter(|whole| whole.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '$'))).unwrap_or(self.text(node));
+                self.file.refer(Target::Type, name, span(node));
+            }
             "user_type" => {
                 let parts = children(node);
                 if let Some(name) = parts.iter().rfind(|c| c.kind() == "identifier") {
-                    self.file.refer(Target::Type, self.text(*name), span(*name));
+                    // `Map.Entry` is the Entry of Map, not any Entry
+                    let names: Vec<&str> = parts.iter().filter(|c| c.kind() == "identifier").map(|c| self.text(*c)).collect();
+                    self.file.refer(Target::Type, names.join("."), span(*name));
                 }
                 parts.into_iter().filter(|c| c.kind() != "identifier").for_each(|c| self.walk(c));
             }
