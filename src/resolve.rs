@@ -25,6 +25,9 @@ struct Index<'a> {
     functions: HashMap<&'a str, Vec<Id>>,
     elements: HashMap<&'a str, Vec<Id>>,
     resources: HashMap<&'a str, Vec<Id>>,
+    /// Names apps give their web pages, and the methods pages may call
+    bridges: HashMap<&'a str, Vec<Id>>,
+    exposed: HashMap<&'a str, Vec<Id>>,
     stems: HashMap<&'a str, Vec<usize>>,
     names: HashMap<&'a str, Vec<usize>>,
     members: HashMap<(Id, &'a str), usize>,
@@ -63,6 +66,8 @@ impl<'a> Index<'a> {
             functions: HashMap::new(),
             elements: HashMap::new(),
             resources: HashMap::new(),
+            bridges: HashMap::new(),
+            exposed: HashMap::new(),
             stems: HashMap::new(),
             names: HashMap::new(),
             members: HashMap::new(),
@@ -78,6 +83,13 @@ impl<'a> Index<'a> {
             let jvm = matches!(file.language, "Java" | "Kotlin");
             let code = family(file).is_some() || !file.areas.is_empty();
             for (d, def) in file.defs.iter().enumerate().skip(1) {
+                if def.kind == Kind::Bridge {
+                    index.bridges.entry(&def.name).or_default().push((f, d));
+                    continue;
+                }
+                if file.exposed.contains(&d) {
+                    index.exposed.entry(&def.name).or_default().push((f, d));
+                }
                 if code && def.kind != Kind::Element {
                     continue;
                 }
@@ -287,6 +299,42 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// What a page calls in the app that shows it: `App.scan()` for a name given with `addJavascriptInterface`,
+    /// `webkit.messageHandlers.App.postMessage()` for a message handler of a WKWebView.
+    fn bridge(&self, parts: &[(String, Span)], out: &mut Vec<Link>) {
+        let parts = if matches!(parts.first().map(|p| p.0.as_str()), Some("window" | "globalThis")) { &parts[1..] } else { parts };
+        let ios = parts.len() > 2 && parts[0].0 == "webkit" && parts[1].0 == "messageHandlers";
+        let Some(((name, span), rest)) = parts[if ios { 2 } else { 0 }..].split_first() else { return };
+        let def = |id: &Id| &self.files[id.0].defs[id.1];
+        let found: Vec<Id> = self.bridges.get(name.as_str()).into_iter().flatten().filter(|id| (self.files[id.0].language == "Swift") == ios).copied().collect();
+        if let [one] = found[..] {
+            out.push(Link { span: *span, to: one });
+        }
+        let Some((method, span)) = rest.first().filter(|_| !found.is_empty()) else { return };
+        let (mut hits, mut unknown) = (vec![], false);
+        for id in &found {
+            let ty = &def(id).ty;
+            if ios {
+                // Every message arrives in one method
+                hits.extend(self.code.method(id.0, ty, "userContentController").filter(|_| !ty.is_empty() && method == "postMessage"));
+                continue;
+            }
+            match self.type_named(id.0, ty).filter(|_| !ty.is_empty()) {
+                Some(owner) => hits.extend(self.member(owner, method, 5).filter(|m| self.files[m.0].exposed.contains(&m.1))),
+                None => unknown = true,
+            }
+        }
+        // The object that answers may be anything, so the method has to be the only one of its name
+        if hits.is_empty() && unknown {
+            hits = self.exposed.get(method.as_str()).cloned().unwrap_or_default();
+        }
+        hits.sort();
+        hits.dedup();
+        if let [one] = hits[..] {
+            out.push(Link { span: *span, to: one });
+        }
+    }
+
     fn links(&self, from: usize) -> Vec<Link> {
         let file = &self.files[from];
         let mut out = vec![];
@@ -304,7 +352,10 @@ impl<'a> Index<'a> {
                         hit = found.map(|id| Link { span: r.parts[full.len() - 1].1, to: id });
                         full.pop();
                     }
-                    out.extend(hit);
+                    match hit {
+                        Some(link) => out.push(link),
+                        None => self.bridge(&r.parts, &mut out),
+                    }
                     continue;
                 }
                 Target::Jvm { local, class } => {
@@ -312,7 +363,11 @@ impl<'a> Index<'a> {
                     continue;
                 }
                 Target::Code { local, owner } => {
+                    let before = out.len();
                     self.code.links(from, owner, local, &r.parts, &self.pages[from], &mut out);
+                    if out.len() == before && local.is_none() && family(file) == Some("JavaScript") {
+                        self.bridge(&r.parts, &mut out);
+                    }
                     continue;
                 }
                 Target::Sql { area, place } => {

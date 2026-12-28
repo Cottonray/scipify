@@ -305,6 +305,46 @@ fn csharp_php_ruby_and_swift_follow_types() {
 }
 
 #[test]
+fn pages_call_the_app_that_shows_them() {
+    let files = load(&[
+        ("app/src/main/java/com/shop/Pay.kt", "package com.shop\nclass Pay : Screen() {\n    private val wallet = Wallet()\n    fun open(web: WebView) {\n        web.addJavascriptInterface(Scanner(this), \"Scanner\")\n        web.addJavascriptInterface(wallet, \"Wallet\")\n        web.addJavascriptInterface(make(), \"Keys\")\n    }\n}"),
+        ("app/src/main/java/com/shop/Scanner.kt", "package com.shop\nclass Scanner(private val host: Screen) {\n    @JavascriptInterface\n    fun scan(mode: String) {}\n    @JavascriptInterface\n    fun token(): String = \"\"\n    fun hidden() {}\n}"),
+        ("app/src/main/java/com/shop/Wallet.java", "package com.shop;\npublic class Wallet {\n    @JavascriptInterface public String balance() { return \"\"; }\n    public void close() {}\n}"),
+        ("app/src/main/java/com/shop/Keys.kt", "package com.shop\nclass Keys {\n    @android.webkit.JavascriptInterface\n    fun sign(text: String) = text\n}"),
+        ("app/src/main/java/com/shop/Help.java", "package com.shop;\npublic class Help {\n    void open(WebView web) { web.addJavascriptInterface(new Guide(), \"Guide\"); }\n}\nclass Guide { @JavascriptInterface public void close() {} }"),
+        ("app/src/main/java/com/shop/Menu.java", "package com.shop;\npublic class Menu {\n    void open(WebView web) {\n        web.addJavascriptInterface(new Object() { @JavascriptInterface public void back() {} }, \"Menu\");\n    }\n}"),
+        ("ios/Pay.swift", "class Pay: UIViewController {\n    let handler = Messages()\n    func open(controller: WKUserContentController) {\n        controller.add(self, name: \"Scanner\")\n        controller.add(handler, name: \"Wallet\")\n    }\n}\nextension Pay: WKScriptMessageHandler {\n    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {}\n}"),
+        ("ios/Messages.swift", "class Messages: NSObject, WKScriptMessageHandler {\n    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {}\n}"),
+        ("web/pay.js", "function pay() {\n    Scanner.scan('qr');\n    window.Scanner.hidden();\n    Wallet.balance();\n    Wallet.close();\n    Keys.sign('x');\n    Guide.close();\n    window.webkit.messageHandlers.Scanner.postMessage({ mode: 'qr' });\n    webkit.messageHandlers.Wallet.postMessage('x');\n    Missing.scan();\n    webkit.messageHandlers.Keys.postMessage('x');\n    Menu.back();\n}"),
+        ("web/token.ts", "export function token(): string {\n    return (window as any).Scanner.token();\n}"),
+        ("web/page.html", "<button onclick=\"Scanner.scan('bar')\">Scan</button>"),
+    ]);
+    let found = links(&files);
+    // The name leads to where the app gives it, the method to the one that runs
+    has(&found, "pay.js:2 → Pay.kt:Scanner");
+    has(&found, "pay.js:2 → Scanner.kt:scan");
+    has(&found, "pay.js:4 → Pay.kt:Wallet");
+    has(&found, "pay.js:4 → Wallet.java:balance");
+    has(&found, "pay.js:7 → Help.java:close");
+    has(&found, "token.ts:2 → Pay.kt:Scanner");
+    has(&found, "token.ts:2 → Scanner.kt:token");
+    has(&found, "page.html:1 → Scanner.kt:scan");
+    // Whatever make() returns, only one method a page may call is named sign. The same goes for a class without a name
+    has(&found, "pay.js:6 → Keys.kt:sign");
+    has(&found, "pay.js:12 → Menu.java:back");
+    // Only methods marked for pages can be called
+    has(&found, "pay.js:3 → Pay.kt:Scanner");
+    assert!(!found.iter().any(|l| l.ends_with(":hidden") || l == "pay.js:5 → Wallet.java:close" || l == "pay.js:5 → Help.java:close"));
+    // A message handler answers in userContentController
+    has(&found, "pay.js:8 → Pay.swift:Scanner");
+    has(&found, "pay.js:8 → Pay.swift:userContentController");
+    has(&found, "pay.js:9 → Pay.swift:Wallet");
+    has(&found, "pay.js:9 → Messages.swift:userContentController");
+    // Android names are not message handlers
+    assert!(!found.iter().any(|l| l.starts_with("pay.js:10") || l.starts_with("pay.js:11")));
+}
+
+#[test]
 fn settings_link_to_code_and_files() {
     let found = links(&load(&[
         ("config/app.yaml", "server:\n  port: &port 8080\n  admin: *port\ninclude: ./extra.json\nscript: scripts/run.sh\n"),

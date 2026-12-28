@@ -30,7 +30,7 @@ fn shape(kind: Kind) -> Shape {
         Kind::Class => Shape::Class,
         Kind::Interface => Shape::Interface,
         Kind::Enum => Shape::Enum,
-        Kind::Object => Shape::Object,
+        Kind::Object | Kind::Bridge => Shape::Object,
         Kind::Method => Shape::Method,
         Kind::Function => Shape::Function,
         Kind::Field => Shape::Field,

@@ -28,15 +28,29 @@ struct Code<'a> {
     /// SQL that is still to be read
     whole: &'a str,
     statements: VecDeque<Piece>,
+    /// Bridges answered by a field of a type, whose type is known once the file is read
+    fields: Vec<(usize, String, String)>,
 }
 
 /// `whole` still has the SQL that is blank in `source`.
 pub fn extract(file: &mut File, source: &[u8], root: Node, whole: &str, statements: Vec<Piece>) {
     // Pro*C is C, or C++ if it has to be
     let lang = if file.language != "Pro*C" { file.language } else if whole.contains("::") { "C++" } else { "C" };
-    let mut c = Code { file, source, lang, scopes: vec![HashMap::new()], parent: None, owner: String::new(), inside: false, whole, statements: statements.into() };
+    let mut c = Code { file, source, lang, scopes: vec![HashMap::new()], parent: None, owner: String::new(), inside: false, whole, statements: statements.into(), fields: vec![] };
     c.each(root);
     c.embedded((usize::MAX, 0));
+    for (bridge, owner, field) in std::mem::take(&mut c.fields) {
+        let named = |(d, def): (usize, &Def)| (def.name == field && c.file.owners.get(&d) == Some(&owner)).then(|| made(&def.ty));
+        if let Some(ty) = c.file.defs.iter().enumerate().find_map(named) {
+            c.file.defs[bridge].ty = ty;
+        }
+    }
+}
+
+/// The type of a value that is made in place, as `infer` gives it for `Handler()`. Empty for anything longer.
+fn made(ty: &str) -> String {
+    let name = ty.strip_prefix(STEP).unwrap_or(ty);
+    if name.starts_with(char::is_uppercase) && !name.contains(STEP) { name.into() } else { String::new() }
 }
 
 /// `#if __STDC__` around the two ways to write the head of a function, as Tuxedo's templates do.
@@ -629,6 +643,34 @@ impl<'a> Code<'a> {
         }
     }
 
+    /// `controller.add(self, name: "App")` lets web pages post messages to the app as `App`.
+    fn handler(&mut self, node: Node) {
+        let callee = node.named_child(0).map(|c| c.child_by_field_name("suffix").and_then(|s| s.child_by_field_name("suffix")).unwrap_or(c));
+        if callee.is_none_or(|c| !matches!(self.text(c), "add" | "addScriptMessageHandler")) {
+            return;
+        }
+        let values: Vec<Node> = children(node).into_iter().filter(|c| c.kind() == "call_suffix").flat_map(children).filter(|c| c.kind() == "value_arguments").flat_map(children).collect();
+        let label = |a: &Node| a.child_by_field_name("name").map(|n| self.text(n));
+        let object = values.first().filter(|a| label(a).is_none()).and_then(|a| a.child_by_field_name("value"));
+        let name = values.iter().find(|a| label(a) == Some("name")).and_then(|a| a.child_by_field_name("value"));
+        let (Some(object), Some(name)) = (object, name.filter(|n| n.kind() == "line_string_literal" && n.named_child_count() == 1).and_then(|n| n.named_child(0))) else { return };
+        let mut field = None;
+        let ty = match object.kind() {
+            "self_expression" => self.owner.clone(),
+            "call_expression" => object.named_child(0).filter(|c| c.kind() == "simple_identifier").map_or(String::new(), |c| made(self.text(c))),
+            "simple_identifier" => match self.local(self.text(object)) {
+                Some(ty) => made(ty),
+                None => {
+                    field = Some(self.text(object).to_string());
+                    String::new()
+                }
+            },
+            _ => String::new(),
+        };
+        let def = self.file.define(Def { name: self.text(name).into(), kind: Kind::Bridge, span: span(name), body: span(node), parent: self.parent, ty, doc: String::new() });
+        self.fields.extend(field.map(|f| (def, self.owner.clone(), f)));
+    }
+
     /// Reads the SQL written before `until`, with the variables known so far.
     fn embedded(&mut self, until: (usize, usize)) {
         while let Some(piece) = self.statements.pop_front_if(|p| p.place() < until) {
@@ -926,6 +968,10 @@ impl<'a> Code<'a> {
             "jsx_closing_element" => {}
             "jsx_attribute" => children(node).into_iter().skip(1).for_each(|c| self.walk(c)),
             "command" => self.command(node),
+            "call_expression" if self.lang == "Swift" => {
+                self.handler(node);
+                self.follow(node);
+            }
             "interpreted_string_literal" | "raw_string_literal" | "string_literal" | "string" | "encapsed_string" | "line_string_literal" | "template_string" => self.string(node),
             "identifier" | "type_identifier" | "simple_identifier" | "constant" | "name" | "field_identifier" | "shorthand_property_identifier" | "shorthand_field_initializer" | "call" | "call_expression"
             | "selector_expression" | "field_expression" | "member_expression" | "member_access_expression" | "nullsafe_member_access_expression" | "member_call_expression"

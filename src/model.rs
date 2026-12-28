@@ -32,6 +32,8 @@ pub enum Kind {
     Cursor,
     /// An Android resource, named like `string/title`
     Resource,
+    /// A name an app gives its web pages to call it by
+    Bridge,
 }
 
 impl Kind {
@@ -50,7 +52,7 @@ pub struct Def {
     pub body: Span,
     /// The enclosing definition
     pub parent: Option<usize>,
-    /// Type of a field, or return type of a function
+    /// Type of a field, return type of a function, or the type that answers a bridge
     pub ty: String,
     /// For people to read: the value of a constant, the visible text of an element
     pub doc: String,
@@ -156,6 +158,8 @@ pub struct File {
     pub declared: HashSet<usize>,
     /// Definitions no other file can see
     pub hidden: HashSet<usize>,
+    /// Methods a web page may call: `@JavascriptInterface`
+    pub exposed: HashSet<usize>,
     /// Blocks and queries in SQL. The first is the file itself
     pub areas: Vec<Area>,
     /// The area each SQL definition stands in

@@ -131,7 +131,7 @@ impl<'a> Names<'a> {
             }
             let Some(family) = family(file) else { continue };
             n.modules.entry((family, module_path(family, &file.path))).or_default().push(f);
-            for (d, def) in file.defs.iter().enumerate().skip(1).filter(|(_, d)| !matches!(d.kind, Kind::Element | Kind::Key | Kind::Table | Kind::Cursor)) {
+            for (d, def) in file.defs.iter().enumerate().skip(1).filter(|(_, d)| !matches!(d.kind, Kind::Element | Kind::Key | Kind::Table | Kind::Cursor | Kind::Bridge)) {
                 match file.owners.get(&d) {
                     Some(owner) => {
                         n.members.entry((family, owner, &def.name)).or_default().push((f, d));
@@ -512,6 +512,11 @@ impl<'a> Names<'a> {
             at = self.of(id, visible, depth);
         }
         at
+    }
+
+    /// The method of a type named in `near`.
+    pub fn method(&self, near: usize, owner: &str, name: &str) -> Option<Id> {
+        self.member(family(&self.files[near])?, owner, name, near, 5)
     }
 
     pub fn links(&self, from: usize, owner: &str, local: &Option<String>, parts: &[(String, Span)], visible: &HashSet<usize>, out: &mut Vec<Link>) {

@@ -11,11 +11,20 @@ struct Jvm<'a> {
     /// Types of local variables, empty if unknown
     scopes: Vec<HashMap<String, String>>,
     class: Option<usize>,
+    /// Bridges answered by a field, whose type is known once the file is read
+    fields: Vec<(usize, String)>,
 }
 
 pub fn extract(file: &mut File, source: &[u8], root: Node) {
-    let mut s = Jvm { file, source, scopes: vec![HashMap::new()], class: None };
+    let mut s = Jvm { file, source, scopes: vec![HashMap::new()], class: None, fields: vec![] };
     s.walk(root);
+    for (bridge, field) in std::mem::take(&mut s.fields) {
+        let mut types: Vec<&String> = s.file.defs.iter().filter(|d| d.name == field && matches!(d.kind, Kind::Field | Kind::Constant) && !d.ty.is_empty()).map(|d| &d.ty).collect();
+        types.dedup();
+        if let [ty] = types[..] {
+            s.file.defs[bridge].ty = ty.clone();
+        }
+    }
 }
 
 impl<'a> Jvm<'a> {
@@ -130,6 +139,36 @@ impl<'a> Jvm<'a> {
         }
     }
 
+    /// `addJavascriptInterface(Scanner(this), "App")` lets web pages call the app as `App`.
+    fn bridge(&mut self, node: Node) {
+        let parts = children(node);
+        let callee = node.child_by_field_name("name").or_else(|| parts.first().map(|c| if c.kind() == "navigation_expression" { children(*c).pop().unwrap_or(*c) } else { *c }));
+        if callee.is_none_or(|c| self.text(c) != "addJavascriptInterface") {
+            return;
+        }
+        let list = node.child_by_field_name("arguments").or_else(|| parts.iter().find(|c| c.kind() == "value_arguments").copied());
+        let values: Vec<Node> = list.map_or(vec![], children).into_iter().map(|a| a.named_child(0).filter(|_| a.kind() == "value_argument").unwrap_or(a)).collect();
+        let [object, name] = values[..] else { return };
+        let Some(name) = name.named_child(0).filter(|_| name.kind() == "string_literal" && name.named_child_count() == 1) else { return };
+        let mut field = None;
+        let ty = match object.kind() {
+            "object_creation_expression" => object.child_by_field_name("type").map_or(String::new(), |t| self.type_name(t)),
+            // Scanner(this) is a Scanner
+            "call_expression" => object.named_child(0).map(|c| self.text(c)).filter(|c| c.starts_with(char::is_uppercase) && c.chars().all(char::is_alphanumeric)).unwrap_or("").into(),
+            "this" | "this_expression" => self.class.map_or(String::new(), |c| self.file.defs[c].name.clone()),
+            "identifier" => match self.scopes.iter().rev().find_map(|s| s.get(self.text(object))) {
+                Some(ty) => ty.clone(),
+                None => {
+                    field = Some(self.text(object).to_string());
+                    String::new()
+                }
+            },
+            _ => String::new(),
+        };
+        let def = self.file.define(Def { name: self.text(name).into(), kind: Kind::Bridge, span: span(name), body: span(node), parent: self.class, ty, doc: String::new() });
+        self.fields.extend(field.map(|f| (def, f)));
+    }
+
     fn walk(&mut self, node: Node) {
         match node.kind() {
             "package_declaration" | "package_header" => {
@@ -167,7 +206,10 @@ impl<'a> Jvm<'a> {
                         .map_or(String::new(), |t| self.type_name(t)),
                 };
                 let kind = if self.class.is_some() { Kind::Method } else { Kind::Function };
-                self.define(name, kind, node, ty, String::new());
+                let def = self.define(name, kind, node, ty, String::new());
+                if self.text(node).get(..name.start_byte() - node.start_byte()).is_some_and(|head| head.contains("JavascriptInterface")) {
+                    self.file.exposed.insert(def);
+                }
                 self.scopes.push(HashMap::new());
                 children(node).into_iter().filter(|c| c.id() != name.id()).for_each(|c| self.walk(c));
                 self.scopes.pop();
@@ -278,7 +320,11 @@ impl<'a> Jvm<'a> {
                 }
                 children(node).into_iter().filter(|c| c.kind() == "interpolation").for_each(|c| self.walk(c));
             }
-            "identifier" | "method_invocation" | "field_access" | "navigation_expression" | "call_expression" => self.follow(node),
+            "method_invocation" | "call_expression" => {
+                self.bridge(node);
+                self.follow(node);
+            }
+            "identifier" | "field_access" | "navigation_expression" => self.follow(node),
             "block" | "lambda_literal" | "for_statement" | "try_statement" | "try_with_resources_statement" => self.scoped(node),
             "line_comment" | "block_comment" | "labeled_statement" => {}
             _ => self.each(node),

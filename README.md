@@ -117,8 +117,14 @@ or leaves the reference unlinked.
 | Shared scripts | globals from scripts that JSPs under `layout/` load |
 | Java and Kotlin | types, members, inheritance, imports, including the Java inside JSP |
 | Android | `R.string.x`, `@string/x`, layouts, manifest classes |
+| Pages inside apps | `App.scan()` in a page → the `@JavascriptInterface` method of the Android app that shows it; `webkit.messageHandlers.App.postMessage()` → the handler in Swift |
 
 The `_V` (view) and `_A` (action) suffixes are a naming convention; projects without it still get everything else.
+
+A page is linked to the app that shows it when both are indexed together and the app gives the name as a string:
+`addJavascriptInterface(Scanner(this), "App")` in Java or Kotlin, `controller.add(self, name: "App")` in Swift. The name
+leads to that line, the call to the method that answers. Calls from the app back into the page, names kept in constants,
+Objective-C and custom URL schemes are not linked.
 
 ## Test
 

@@ -1,6 +1,6 @@
 [package]
 name = "scipify"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 description = "SCIP indexer for 21 languages, from JSP and Java to Pro*C, PL/SQL, Go and Rust, that needs no build"
