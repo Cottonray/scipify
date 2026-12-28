@@ -2,7 +2,7 @@
 //! shell, Swift, TypeScript, and JavaScript modules.
 
 use crate::model::{Def, File, Kind, Ref, Span, Target, Use, brief};
-use crate::syntax::{children, key, literal, span, text};
+use crate::syntax::{called, children, key, literal, span, text};
 use crate::sql::{self, Piece};
 use regex::Regex;
 use std::collections::{HashMap, VecDeque};
@@ -671,6 +671,53 @@ impl<'a> Code<'a> {
         self.fields.extend(field.map(|f| (def, self.owner.clone(), f)));
     }
 
+    /// `web.evaluateJavaScript("done('\(id)')")` calls a function of the page the app shows.
+    fn script(&mut self, node: Node) {
+        let callee = node.named_child(0).map(|c| c.child_by_field_name("suffix").and_then(|s| s.child_by_field_name("suffix")).unwrap_or(c));
+        if callee.is_none_or(|c| self.text(c) != "evaluateJavaScript") {
+            return;
+        }
+        let first = children(node).into_iter().filter(|c| c.kind() == "call_suffix").flat_map(children).filter(|c| c.kind() == "value_arguments").flat_map(children).next();
+        let Some(mut value) = first.filter(|a| a.child_by_field_name("name").is_none()).and_then(|a| a.child_by_field_name("value")) else { return };
+        if value.kind() == "simple_identifier" {
+            // A local of the blocks around the call: `let js = "done()"`
+            let name = self.text(value);
+            let declares = |d: &Node| d.kind() == "property_declaration" && d.child_by_field_name("name").and_then(|p| p.child_by_field_name("bound_identifier")).is_some_and(|n| self.text(n) == name);
+            let (mut at, mut found) = (node, None);
+            while let Some(up) = at.parent().filter(|_| found.is_none() && !matches!(at.kind(), "function_declaration" | "init_declaration" | "class_body")) {
+                found = std::iter::successors(at.prev_named_sibling(), |b| b.prev_named_sibling()).find(declares);
+                at = up;
+            }
+            let Some(given) = found.and_then(|d| d.child_by_field_name("value")) else { return };
+            value = given;
+        }
+        while value.kind() == "additive_expression" {
+            let Some(left) = value.child_by_field_name("lhs") else { return };
+            value = left;
+        }
+        let first = value.named_child(0).filter(|f| matches!(value.kind(), "line_string_literal" | "multi_line_string_literal") && matches!(f.kind(), "line_str_text" | "multi_line_str_text") && f.start_byte() - value.start_byte() <= 3);
+        let Some(first) = first else { return };
+        if let Some(parts) = called(self.text(first), (first.start_position().row as u32, first.start_position().column as u32)) {
+            self.file.refs.push(Ref { target: Target::Page, parts });
+        }
+    }
+
+    /// `window.done = …` in a module gives every script of the page, and the app that shows it, a name to call.
+    fn global(&mut self, node: Node) {
+        let Some(left) = node.child_by_field_name("left").filter(|l| l.kind() == "member_expression") else { return };
+        let (Some(mut object), Some(name)) = (left.child_by_field_name("object"), left.child_by_field_name("property")) else { return };
+        while matches!(object.kind(), "parenthesized_expression" | "as_expression" | "non_null_expression" | "satisfies_expression") {
+            let Some(inner) = object.named_child(0) else { return };
+            object = inner;
+        }
+        if matches!(self.text(object), "window" | "globalThis") {
+            let function = node.child_by_field_name("right").is_some_and(|r| FUNCTION_VALUES.contains(&r.kind()));
+            let kind = if function { Kind::Function } else { Kind::Variable };
+            let def = self.file.define(Def { name: self.text(name).into(), kind, span: span(name), body: span(node), parent: None, ty: String::new(), doc: String::new() });
+            self.file.shared.insert(def);
+        }
+    }
+
     /// Reads the SQL written before `until`, with the variables known so far.
     fn embedded(&mut self, until: (usize, usize)) {
         while let Some(piece) = self.statements.pop_front_if(|p| p.place() < until) {
@@ -919,6 +966,9 @@ impl<'a> Code<'a> {
                 }
             }
             "assignment_expression" | "assignment_statement" => {
+                if matches!(self.lang, "TypeScript" | "JavaScript") {
+                    self.global(node);
+                }
                 // $x = new Foo() in PHP
                 if let (Some(left), Some(right)) = (of("left").filter(|l| l.kind() == "variable_name"), of("right")) {
                     let ty = self.infer(right);
@@ -970,6 +1020,7 @@ impl<'a> Code<'a> {
             "command" => self.command(node),
             "call_expression" if self.lang == "Swift" => {
                 self.handler(node);
+                self.script(node);
                 self.follow(node);
             }
             "interpreted_string_literal" | "raw_string_literal" | "string_literal" | "string" | "encapsed_string" | "line_string_literal" | "template_string" => self.string(node),

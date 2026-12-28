@@ -117,14 +117,22 @@ or leaves the reference unlinked.
 | Shared scripts | globals from scripts that JSPs under `layout/` load |
 | Java and Kotlin | types, members, inheritance, imports, including the Java inside JSP |
 | Android | `R.string.x`, `@string/x`, layouts, manifest classes |
-| Pages inside apps | `App.scan()` in a page → the `@JavascriptInterface` method of the Android app that shows it; `webkit.messageHandlers.App.postMessage()` → the handler in Swift |
+| Pages inside apps | `App.scan()` in a page → the `@JavascriptInterface` method of the Android app that shows it; `webkit.messageHandlers.App.postMessage()` → the handler in Swift; `evaluateJavascript("done()")` in the app → the function of the page |
 
 The `_V` (view) and `_A` (action) suffixes are a naming convention; projects without it still get everything else.
 
 A page is linked to the app that shows it when both are indexed together and the app gives the name as a string:
 `addJavascriptInterface(Scanner(this), "App")` in Java or Kotlin, `controller.add(self, name: "App")` in Swift. The name
-leads to that line, the call to the method that answers. Calls from the app back into the page, names kept in constants,
-Objective-C and custom URL schemes are not linked.
+leads to that line, the call to the method that answers.
+
+The app calls back by running a script, and the script is linked by the first function it calls:
+`evaluateJavascript("done('" + id + "')")` and `loadUrl("javascript:done()")` in Java or Kotlin,
+`evaluateJavaScript("done()")` in Swift. The string may be kept in a local of the same function, and in Java and Kotlin
+in a member of the class. Nothing says which page the app shows, so the function is linked only when one file defines
+it. `window.done = …` in a module is such a definition, also for the plain scripts of the page.
+
+Bridge names kept in constants, scripts that do not begin with the call, Objective-C and custom URL schemes are not
+linked.
 
 ## Test
 

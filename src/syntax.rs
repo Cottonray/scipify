@@ -57,6 +57,28 @@ pub fn literal(file: &mut File, value: &str, at: (u32, u32), elements: bool) {
     }
 }
 
+static FIRST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:javascript:\s*)?((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)\s*\(").unwrap());
+
+/// The names a script calls first: `App.done` in `javascript:App.done('x')`. `at` is where its text starts.
+pub fn called(script: &str, at: (u32, u32)) -> Option<Vec<(String, Span)>> {
+    let whole = FIRST.captures(script)?.get(1)?;
+    if matches!(whole.as_str(), "if" | "for" | "while" | "switch" | "function" | "void" | "typeof" | "catch" | "with") {
+        return None;
+    }
+    let before = &script[..whole.start()];
+    let line = at.0 + before.matches('\n').count() as u32;
+    let mut column = before.rfind('\n').map_or(at.1 as usize + whole.start(), |n| whole.start() - n - 1) as u32;
+    let mut parts = vec![];
+    for name in whole.as_str().split('.') {
+        parts.push((name.to_string(), Span { start: (line, column), end: (line, column + name.len() as u32) }));
+        column += name.len() as u32 + 1;
+    }
+    if parts.len() > 1 && parts[0].0 == "window" {
+        parts.remove(0);
+    }
+    Some(parts)
+}
+
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][\w-]*(\.[\w-]+)+$").unwrap());
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{([A-Za-z][\w-]*(?:\.[\w-]+)+)").unwrap());
 

@@ -90,6 +90,10 @@ impl<'a> Index<'a> {
                 if file.exposed.contains(&d) {
                     index.exposed.entry(&def.name).or_default().push((f, d));
                 }
+                if file.shared.contains(&d) {
+                    index.scripts.entry(&def.name).or_default().push((f, d));
+                    continue;
+                }
                 if code && def.kind != Kind::Element {
                     continue;
                 }
@@ -355,6 +359,21 @@ impl<'a> Index<'a> {
                     match hit {
                         Some(link) => out.push(link),
                         None => self.bridge(&r.parts, &mut out),
+                    }
+                    continue;
+                }
+                Target::Page => {
+                    // Nothing says which page the app shows, so only one file may have the name. Try a.b, then a
+                    let mut full: Vec<&str> = r.parts.iter().map(|p| p.0.as_str()).take(5).collect();
+                    while !full.is_empty() {
+                        let found: Vec<&Id> = self.scripts.get(full.join(".").as_str()).into_iter().flatten().filter(|id| matches!(self.files[id.0].language, "JavaScript" | "TypeScript" | "HTML" | "JSP")).collect();
+                        if let Some(first) = found.first() {
+                            if found.iter().all(|id| id.0 == first.0) {
+                                out.push(Link { span: r.parts[full.len() - 1].1, to: **first });
+                            }
+                            break;
+                        }
+                        full.pop();
                     }
                     continue;
                 }

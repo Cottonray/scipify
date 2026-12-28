@@ -80,6 +80,8 @@ pub enum Target {
     Module,
     /// A dotted key in YAML or JSON
     Key,
+    /// `a.b.c` that an app calls in the pages it shows: `evaluateJavascript("a.b.c()")`
+    Page,
     /// A name in SQL, in upper case. `area` is the block or query it stands in
     Sql { area: usize, place: Place },
 }
@@ -160,6 +162,8 @@ pub struct File {
     pub hidden: HashSet<usize>,
     /// Methods a web page may call: `@JavascriptInterface`
     pub exposed: HashSet<usize>,
+    /// Globals a module gives every script of its page: `window.name = …`
+    pub shared: HashSet<usize>,
     /// Blocks and queries in SQL. The first is the file itself
     pub areas: Vec<Area>,
     /// The area each SQL definition stands in

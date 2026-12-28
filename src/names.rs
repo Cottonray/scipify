@@ -131,7 +131,7 @@ impl<'a> Names<'a> {
             }
             let Some(family) = family(file) else { continue };
             n.modules.entry((family, module_path(family, &file.path))).or_default().push(f);
-            for (d, def) in file.defs.iter().enumerate().skip(1).filter(|(_, d)| !matches!(d.kind, Kind::Element | Kind::Key | Kind::Table | Kind::Cursor | Kind::Bridge)) {
+            for (d, def) in file.defs.iter().enumerate().skip(1).filter(|(d, def)| !matches!(def.kind, Kind::Element | Kind::Key | Kind::Table | Kind::Cursor | Kind::Bridge) && !file.shared.contains(d)) {
                 match file.owners.get(&d) {
                     Some(owner) => {
                         n.members.entry((family, owner, &def.name)).or_default().push((f, d));

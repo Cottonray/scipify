@@ -1,7 +1,7 @@
 //! Java and Kotlin, including the Java parts of JSP.
 
 use crate::model::{Def, File, Kind, Ref, Span, Target, brief};
-use crate::syntax::{children, literal, span, text};
+use crate::syntax::{called, children, literal, span, text};
 use std::collections::HashMap;
 use tree_sitter::Node;
 
@@ -139,15 +139,43 @@ impl<'a> Jvm<'a> {
         }
     }
 
-    /// `addJavascriptInterface(Scanner(this), "App")` lets web pages call the app as `App`.
-    fn bridge(&mut self, node: Node) {
+    /// How a string starts, and where: the first piece of `"a" + b` or `"a$b"`.
+    fn head(&self, node: Node) -> Option<(&'a str, (u32, u32))> {
+        let mut at = node;
+        while matches!(at.kind(), "binary_expression" | "parenthesized_expression") {
+            at = at.child_by_field_name("left").or_else(|| at.named_child(0))?;
+        }
+        let first = at.named_child(0).filter(|f| at.kind() == "string_literal" && matches!(f.kind(), "string_fragment" | "string_content" | "multiline_string_fragment") && f.start_byte() - at.start_byte() <= 3)?;
+        Some((self.text(first), (first.start_position().row as u32, first.start_position().column as u32)))
+    }
+
+    /// A script the app runs in the page it shows calls a function there. JSP writes pages and does not show them.
+    fn script(&mut self, (text, at): (&str, (u32, u32))) {
+        if let Some(parts) = called(text, at).filter(|_| self.file.language != "JSP") {
+            self.file.refs.push(Ref { target: Target::Page, parts });
+        }
+    }
+
+    /// `addJavascriptInterface(Scanner(this), "App")` lets web pages call the app as `App`, and
+    /// `evaluateJavascript("done('" + id + "')")` calls a function of the page.
+    fn web(&mut self, node: Node) {
         let parts = children(node);
+        // `run(js) { }` in Kotlin: the call is inside the one that carries the lambda
+        if let Some(inner) = parts.first().filter(|c| c.kind() == "call_expression" && parts.len() > 1) {
+            return self.web(*inner);
+        }
         let callee = node.child_by_field_name("name").or_else(|| parts.first().map(|c| if c.kind() == "navigation_expression" { children(*c).pop().unwrap_or(*c) } else { *c }));
-        if callee.is_none_or(|c| self.text(c) != "addJavascriptInterface") {
+        let callee = callee.map_or("", |c| self.text(c));
+        if !matches!(callee, "addJavascriptInterface" | "evaluateJavascript") {
             return;
         }
         let list = node.child_by_field_name("arguments").or_else(|| parts.iter().find(|c| c.kind() == "value_arguments").copied());
         let values: Vec<Node> = list.map_or(vec![], children).into_iter().map(|a| a.named_child(0).filter(|_| a.kind() == "value_argument").unwrap_or(a)).collect();
+        if callee == "evaluateJavascript" {
+            let found = values.first().and_then(|v| if v.kind() == "identifier" { self.given(node, self.text(*v)) } else { Some(*v) }).and_then(|v| self.head(v));
+            // One that starts with javascript: is read where it is written
+            return found.into_iter().filter(|(t, _)| !t.trim_start().starts_with("javascript:")).for_each(|f| self.script(f));
+        }
         let [object, name] = values[..] else { return };
         let Some(name) = name.named_child(0).filter(|_| name.kind() == "string_literal" && name.named_child_count() == 1) else { return };
         let mut field = None;
@@ -318,10 +346,12 @@ impl<'a> Jvm<'a> {
                     let at = inner.start_position();
                     literal(self.file, self.text(inner), (at.row as u32, at.column as u32), false);
                 }
+                // `loadUrl("javascript:done()")` runs a script too
+                self.head(node).into_iter().filter(|(t, _)| t.trim_start().starts_with("javascript:")).for_each(|f| self.script(f));
                 children(node).into_iter().filter(|c| c.kind() == "interpolation").for_each(|c| self.walk(c));
             }
             "method_invocation" | "call_expression" => {
-                self.bridge(node);
+                self.web(node);
                 self.follow(node);
             }
             "identifier" | "field_access" | "navigation_expression" => self.follow(node),
@@ -329,6 +359,46 @@ impl<'a> Jvm<'a> {
             "line_comment" | "block_comment" | "labeled_statement" => {}
             _ => self.each(node),
         }
+    }
+
+    /// What a variable was given where it was declared: a local of the blocks around `from`, or a member of its class.
+    fn given(&self, from: Node<'a>, name: &str) -> Option<Node<'a>> {
+        // The value if `node` declares the name, and nothing inside if it declares it without one
+        let declared = |node: Node<'a>| -> Option<Option<Node<'a>>> {
+            let parts = children(node);
+            match node.kind() {
+                "local_variable_declaration" | "field_declaration" => {
+                    parts.iter().find(|d| d.kind() == "variable_declarator" && d.child_by_field_name("name").is_some_and(|n| self.text(n) == name)).map(|d| d.child_by_field_name("value"))
+                }
+                "property_declaration" => {
+                    let variable = parts.iter().find(|c| c.kind() == "variable_declaration")?;
+                    variable.named_child(0).filter(|n| self.text(*n) == name)?;
+                    Some(parts.iter().rev().find(|c| c.start_byte() >= variable.end_byte()).copied())
+                }
+                _ => None,
+            }
+        };
+        let mut at = from;
+        while let Some(up) = at.parent() {
+            if up.kind() == "class_body" {
+                // Members may be written after the place that uses them
+                let members = children(up).into_iter().flat_map(|m| if m.kind() == "companion_object" { children(m).into_iter().filter(|c| c.kind() == "class_body").flat_map(children).collect() } else { vec![m] });
+                return members.into_iter().find_map(declared).flatten();
+            }
+            let mut before = at.prev_named_sibling();
+            while let Some(b) = before {
+                if let Some(value) = declared(b) {
+                    return value;
+                }
+                // A parameter of the same name hides what is outside
+                if b.kind().ends_with("parameters") && self.text(b).split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == name) {
+                    return None;
+                }
+                before = b.prev_named_sibling();
+            }
+            at = up;
+        }
+        None
     }
 
     fn field(&mut self, name: Node, body: Node, ty: String, value: Option<Node>) {

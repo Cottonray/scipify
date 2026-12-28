@@ -345,6 +345,44 @@ fn pages_call_the_app_that_shows_them() {
 }
 
 #[test]
+fn apps_call_the_pages_they_show() {
+    let files = load(&[
+        (
+            "app/src/main/java/com/shop/Result.kt",
+            "package com.shop\nclass Result(private val web: WebView) {\n    private val js = \"hidden()\"\n    fun done(code: String) {\n        web.evaluateJavascript(\"onScan('$code')\", null)\n        val js = \"Shop.paid(\" + code + \")\"\n        web.evaluateJavascript(js) { }\n        web.loadUrl(\"javascript:refresh()\")\n        web.evaluateJavascript(\"twice()\", null)\n        web.evaluateJavascript(\"document.title\", null)\n    }\n    fun other(js: String) {\n        web.evaluateJavascript(js, null)\n    }\n}",
+        ),
+        (
+            "app/src/main/java/com/shop/Back.java",
+            "package com.shop;\npublic class Back {\n    void back(WebView web, String id) {\n        String js = \"onBack('\" + id + \"')\";\n        web.evaluateJavascript(js, null);\n        web.loadUrl(CLOSE);\n        web.evaluateJavascript(LATER, null);\n    }\n    private static final String CLOSE = \"javascript:window.closeAll()\";\n    private static final String LATER = \"later()\";\n}",
+        ),
+        (
+            "ios/Result.swift",
+            "class Result {\n    func done(web: WKWebView, code: String) {\n        web.evaluateJavaScript(\"onScan('\\(code)')\")\n        let js = \"Shop.paid(\" + code + \")\"\n        web.evaluateJavaScript(js, completionHandler: nil)\n        web.evaluateJavaScript(\"twice()\")\n    }\n    func other(web: WKWebView, js: String) {\n        web.evaluateJavaScript(js)\n    }\n}",
+        ),
+        ("web/scan.js", "function onScan(code) {}\nfunction closeAll() {}\nwindow.closeAll = closeAll;\nfunction twice() {}\nfunction hidden() {}\nfunction later() {}"),
+        ("web/shop.js", "var Shop = {\n    paid: function (id) {}\n};\nfunction twice() {}"),
+        ("web/app.ts", "export function refresh() {}\n(window as any).refresh = refresh;\nexport function unseen() {}"),
+        ("web/page.html", "<script>\nfunction onBack(id) {}\nrefresh();\nunseen();\n</script>"),
+    ]);
+    let found = links(&files);
+    // Android: a script given as it is, kept in a local, and written as an address
+    has(&found, "Result.kt:5 \u{2192} scan.js:onScan");
+    has(&found, "Result.kt:6 \u{2192} shop.js:Shop.paid");
+    has(&found, "Result.kt:8 \u{2192} app.ts:refresh");
+    has(&found, "Back.java:4 \u{2192} page.html:onBack");
+    has(&found, "Back.java:9 \u{2192} scan.js:closeAll");
+    has(&found, "Back.java:10 \u{2192} scan.js:later");
+    // iOS
+    has(&found, "Result.swift:3 \u{2192} scan.js:onScan");
+    has(&found, "Result.swift:4 \u{2192} shop.js:Shop.paid");
+    // A name two files have, and a script hidden by a parameter of the same name, are left alone
+    assert!(!found.iter().any(|l| l.ends_with(":twice") || l.ends_with(":hidden")), "{found:#?}");
+    // What a module puts on window is there for the scripts of the page too, and nothing else of it is
+    has(&found, "page.html:3 \u{2192} app.ts:refresh");
+    assert!(!found.iter().any(|l| l.ends_with(":unseen")), "{found:#?}");
+}
+
+#[test]
 fn settings_link_to_code_and_files() {
     let found = links(&load(&[
         ("config/app.yaml", "server:\n  port: &port 8080\n  admin: *port\ninclude: ./extra.json\nscript: scripts/run.sh\n"),
