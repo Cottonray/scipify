@@ -66,6 +66,20 @@ fn full(file: &File, d: usize) -> String {
     names.join(".")
 }
 
+/// Folders Android sorts resources into. `layout-land` and the like count as `layout`.
+const RESOURCE_KINDS: [&str; 14] =
+    ["anim", "animator", "color", "drawable", "font", "interpolator", "layout", "menu", "mipmap", "navigation", "raw", "transition", "values", "xml"];
+
+/// The folder a resource sits in, such as `layout-land` in `app/src/main/res/layout-land/main.xml`.
+/// A build may add resource folders under other names, such as `res-test`. `resources` is a Java folder.
+pub fn resource_folder(path: &str) -> Option<&str> {
+    let mut up = path.rsplit('/').skip(1);
+    let (folder, root) = (up.next()?, up.next()?);
+    let named = |rest: &str| rest.starts_with(|c: char| c == '-' || c == '_' || c.is_ascii_uppercase());
+    let added = || root.strip_prefix("res").is_some_and(named) && RESOURCE_KINDS.contains(&folder.split('-').next().unwrap_or(folder));
+    (root == "res" || added()).then_some(folder)
+}
+
 pub fn common(a: &str, b: &str) -> usize {
     a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y).count()
         + a.rsplit('/').skip(1).zip(b.rsplit('/').skip(1)).take_while(|(x, y)| x == y).count()
@@ -458,10 +472,9 @@ impl<'a> Index<'a> {
                 Target::Resource => {
                     let near = |f: usize| common(&self.files[f].path, &file.path);
                     let (kind, short) = name.split_once('/').unwrap_or(("", name));
-                    let folder = format!("/res/{kind}");
                     match self.resources.get(name.as_str()) {
                         Some(found) => found.iter().max_by_key(|id| (id.0 == from, near(id.0))).copied(),
-                        None => self.stems.get(short).into_iter().flatten().filter(|f| self.files[**f].path.contains(&folder)).max_by_key(|f| near(**f)).map(|f| (*f, 0)),
+                        None => self.stems.get(short).into_iter().flatten().filter(|f| resource_folder(&self.files[**f].path).is_some_and(|folder| folder.starts_with(kind))).max_by_key(|f| near(**f)).map(|f| (*f, 0)),
                     }
                 }
             };

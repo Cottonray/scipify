@@ -112,6 +112,9 @@ fn reads_an_android_app() {
         ("app/src/main/res/layout/main.xml", "<a.MainView xmlns:android=\"x\">\n<Button android:id=\"@+id/btn\" android:text=\"@string/done\"/></a.MainView>"),
         ("app/src/main/res/values/strings.xml", "<resources>\n<string name=\"done\">Done</string></resources>"),
         ("app/src/main/AndroidManifest.xml", "<manifest><application>\n<activity android:name=\".MainActivity\"/></application></manifest>"),
+        ("app/src/main/java/a/TestDialog.java", "package a;\nclass TestDialog {\n    void show() { setContentView(R.layout.test_dialog); findViewById(R.id.memo); }\n}"),
+        ("app/src/main/res-test/layout-land/test_dialog.xml", "<LinearLayout xmlns:android=\"x\">\n<EditText android:id=\"@+id/memo\"/></LinearLayout>"),
+        ("web/resources/view/test_dialog.xml", "<view>\n<field android:id=\"@+id/memo\"/></view>"),
     ]);
     let found = links(&files);
     has(&found, "MainViewModel.kt:4 → Repo.kt:Repo");
@@ -123,6 +126,10 @@ fn reads_an_android_app() {
     has(&found, "MainViewModel.kt:13 → strings.xml:string/done");
     has(&found, "MainActivity.kt:3 → main.xml:main.xml");
     has(&found, "MainActivity.kt:3 → main.xml:id/btn");
+    has(&found, "TestDialog.java:3 → test_dialog.xml:test_dialog.xml");
+    has(&found, "TestDialog.java:3 → test_dialog.xml:id/memo");
+    let folders = ["app/res/layout/a.xml", "res-test/layout-land/a.xml", "app/resDebug/values/a.xml", "app/res-test/other/a.xml", "src/main/resources/xml/a.xml", "res.xml"].map(resolve::resource_folder);
+    assert_eq!(folders, [Some("layout"), Some("layout-land"), Some("values"), None, None, None]);
     has(&found, "main.xml:2 → strings.xml:string/done");
     has(&found, "AndroidManifest.xml:2 → MainActivity.kt:MainActivity");
 }

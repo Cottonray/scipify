@@ -2,6 +2,7 @@
 //! Lengths do not change, so positions match the original.
 
 use crate::model::{Def, File, Kind, Span, Target, brief};
+use crate::resolve::resource_folder;
 use crate::syntax::parse;
 use crate::{jvm, script};
 use regex::Regex;
@@ -233,7 +234,7 @@ pub fn xml(file: &mut File) {
                 _ => {}
             }
         }
-    } else if file.path.contains("/res/") || file.path.ends_with("AndroidManifest.xml") {
+    } else if file.path.contains("/res/") || resource_folder(&file.path).is_some() || file.path.ends_with("AndroidManifest.xml") {
         if file.path.contains("/values") {
             for m in STRINGS.captures_iter(&text) {
                 let (whole, name) = (m.get(0).expect("whole match"), m.get(2).expect("name"));
