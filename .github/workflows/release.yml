@@ -1,5 +1,5 @@
-# Pushing the tag v1.0.0 builds every target and publishes a release that install.sh can fetch.
-# The version stays 1.0.0: moving the tag replaces the files of the release.
+# Moving the tag v1.0.0 builds the Linux files here. The macOS files are built on our own Mac, which also
+# publishes the release: GitHub rarely has a macOS runner free.
 name: release
 on:
   push:
@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 
-# Two runs of the same tag must not mix their files.
+# A moved tag replaces the run before it.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: true
@@ -18,8 +18,6 @@ jobs:
     strategy:
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-15 }
-          - { target: x86_64-apple-darwin, os: macos-15 }
           - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}
@@ -41,23 +39,3 @@ jobs:
           tar -czf scipify-${{ matrix.target }}.tar.gz -C out scipify
       - uses: actions/upload-artifact@v7
         with: { name: "scipify-${{ matrix.target }}", path: "scipify-*.tar.gz" }
-
-  release:
-    needs: build
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with: { pattern: "scipify-*", merge-multiple: true }
-      - run: sha256sum scipify-*.tar.gz > SHA256SUMS && cat SHA256SUMS
-      - name: Publish, or replace the files of the release that is there
-        run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" --clobber scipify-*.tar.gz SHA256SUMS
-          else
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes scipify-*.tar.gz SHA256SUMS
-          fi
-        env:
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}

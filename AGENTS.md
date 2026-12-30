@@ -10,4 +10,4 @@
 - To add a language: its grammar in `Cargo.toml`, its extension and grammar in `main`, its node names in `code`, its family in `names`, and a test.
 - No build and no network: parse only. Leave an ambiguous reference unlinked rather than guess.
 - After a change run `cargo test`, then use `--gaps` on a real project to see what is still unlinked. For a language with a compiler or language server at hand, compare the links with its answers.
-- The version stays `1.0.0`. To release, push `main`, then move the tag: `git tag -f v1.0.0 && git push -f origin v1.0.0`. GitHub Actions builds the binaries `install.sh` downloads and replaces the files of the release. Tell builds apart by `SHA256SUMS`, not by the version.
+- The version stays `1.0.0`. To release, push `main`, then move the tag: `git tag -f v1.0.0 && git push -f origin v1.0.0`. GitHub Actions builds the Linux files; the macOS files are built on our own Mac, never on GitHub, and that step replaces the files of the release. Tell builds apart by `SHA256SUMS`, not by the version.
