@@ -2,7 +2,7 @@
 # Installs scipify from GitHub releases:
 #   curl -fsSL https://raw.githubusercontent.com/Cottonray/scipify/main/install.sh | sh
 #
-# SCIPIFY_VERSION      a release tag such as v0.1.0 (default: the latest)
+# SCIPIFY_VERSION      a release tag such as v1.0.0 (default: the latest)
 # SCIPIFY_INSTALL_DIR  where the command goes (default: ~/.local/bin)
 set -eu
 
